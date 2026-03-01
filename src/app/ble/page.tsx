@@ -697,7 +697,7 @@ export default function BlePage() {
       // Buffer too large without a valid frame — clear it
       frameBufferRef.current = new Uint8Array(0);
     }
-  }, []);
+  }, [setRawFrames]);
 
   const writeCmd = useCallback(async (cmd: Uint8Array) => {
     const writeChar = writeCharRef.current;
@@ -1232,18 +1232,18 @@ export default function BlePage() {
                         {isJbd && (
                           <div className="flex gap-1">
                             <button
-                              onClick={() => sendMosControl("discharge", true)}
+                              onClick={() => sendMosControl("charge", true)}
                               disabled={mosCmd !== null}
                               className="text-xs px-2 py-0.5 rounded bg-green-600/70 hover:bg-green-500/70 text-white disabled:opacity-40 transition-colors"
                             >
-                              {mosCmd === "discharge-on" ? "..." : "ON"}
+                              {mosCmd === "charge-on" ? "..." : "ON"}
                             </button>
                             <button
-                              onClick={() => sendMosControl("discharge", false)}
+                              onClick={() => sendMosControl("charge", false)}
                               disabled={mosCmd !== null}
                               className="text-xs px-2 py-0.5 rounded bg-red-600/70 hover:bg-red-500/70 text-white disabled:opacity-40 transition-colors"
                             >
-                              {mosCmd === "discharge-off" ? "..." : "OFF"}
+                              {mosCmd === "charge-off" ? "..." : "OFF"}
                             </button>
                           </div>
                         )}
@@ -1263,18 +1263,18 @@ export default function BlePage() {
                         {isJbd && (
                           <div className="flex gap-1">
                             <button
-                              onClick={() => sendMosControl("charge", true)}
+                              onClick={() => sendMosControl("discharge", true)}
                               disabled={mosCmd !== null}
                               className="text-xs px-2 py-0.5 rounded bg-green-600/70 hover:bg-green-500/70 text-white disabled:opacity-40 transition-colors"
                             >
-                              {mosCmd === "charge-on" ? "..." : "ON"}
+                              {mosCmd === "discharge-on" ? "..." : "ON"}
                             </button>
                             <button
-                              onClick={() => sendMosControl("charge", false)}
+                              onClick={() => sendMosControl("discharge", false)}
                               disabled={mosCmd !== null}
                               className="text-xs px-2 py-0.5 rounded bg-red-600/70 hover:bg-red-500/70 text-white disabled:opacity-40 transition-colors"
                             >
-                              {mosCmd === "charge-off" ? "..." : "OFF"}
+                              {mosCmd === "discharge-off" ? "..." : "OFF"}
                             </button>
                           </div>
                         )}
