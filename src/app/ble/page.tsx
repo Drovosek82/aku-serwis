@@ -743,9 +743,16 @@ export default function BlePage() {
   }, [writeCmd]);
 
   // ─── MOS Control (JBD only) ───────────────────────────────────────────────
-  // JBD MOS control: DD 5A [CMD] [LEN] [VAL] [CHKSUM] 77
-  // Charge MOS: CMD = 0xE1, VAL = 0x01 (on) / 0x00 (off)
-  // Discharge MOS: CMD = 0xE2, VAL = 0x01 (on) / 0x00 (off)
+  // JBD MOS control: DD 5A E1 02 [VAL_L] [VAL_H] [CHKSUM] 77
+  // Register 0xE1 is the "Disable Mask" - bit set to 1 means BLOCKED
+  // Bit 0: Discharge (1=Blocked, 0=Enabled)
+  // Bit 1: Charge (1=Blocked, 0=Enabled)
+  // Examples:
+  //   0x0000 = both enabled
+  //   0x0001 = block discharge
+  //   0x0002 = block charge
+  //   0x0003 = block both
+  // Note: Requires Factory Mode to be active first!
   const sendMosControl = useCallback(async (type: "charge" | "discharge", enable: boolean) => {
     if (bmsTypeRef.current !== "JBD") {
       setError("Керування MOS підтримується лише для JBD BMS");
@@ -753,15 +760,59 @@ export default function BlePage() {
     }
     setMosCmd(`${type}-${enable ? "on" : "off"}`);
     
-    // Build write command: DD 5A [CMD] [LEN] [VAL] [CHKSUM_H] [CHKSUM_L] 77
-    // For MOS control: CMD = 0xE1 (charge) or 0xE2 (discharge), VAL = 0x01/0x00
-    const cmd = type === "charge" ? 0xe1 : 0xe2;
-    const val = enable ? 0x01 : 0x00;
+    // First, enter factory mode (required for MOSFET control)
+    const factoryCmd = new Uint8Array([0xdd, 0x5a, 0x00, 0x02, 0x56, 0x78, 0xff, 0x30, 0x77]);
+    console.log("[MOSFET] Entering factory mode:", toHex(factoryCmd));
+    await writeCmd(factoryCmd);
+    await new Promise(r => setTimeout(r, 300));
     
-    // DEBUG: Log MOSFET command details
-    console.log(`[MOSFET] ${type} ${enable ? "ON" : "OFF"}: cmd=0x${cmd.toString(16)} value=0x${val.toString(16)}`);
+    // Read current MOSFET status first
+    const readPayload = new Uint8Array([0xe1, 0x02, 0x00, 0x00]);
+    const readChk = jbdChecksum(readPayload);
+    const readFrame = new Uint8Array([0xdd, 0xa5, 0xe1, 0x02, 0x00, 0x00, (readChk >> 8) & 0xff, readChk & 0xff, 0x77]);
+    console.log("[MOSFET] Reading current status:", toHex(readFrame));
+    await writeCmd(readFrame);
+    await new Promise(r => setTimeout(r, 300));
     
-    const frame = buildJbdWriteCmd(cmd, new Uint8Array([val]));
+    // Current mask value (will be updated after we read)
+    let currentMask = 0x0000;
+    
+    // Wait a bit for response and parse it
+    await new Promise(r => setTimeout(r, 500));
+    const buf = frameBufferRef.current;
+    if (buf.length >= 8) {
+      // Response format: DD A5 E1 02 VAL_L VAL_H CHKSUM_H CHKSUM_L 77
+      currentMask = buf[4] | (buf[5] << 8);
+      console.log("[MOSFET] Current mask: 0x" + currentMask.toString(16).padStart(4, '0'));
+    }
+    frameBufferRef.current = new Uint8Array(0);
+    
+    // Calculate new mask based on type and enable
+    // enable=true means "turn ON" = unblock = set bit to 0
+    // enable=false means "turn OFF" = block = set bit to 1
+    let newMask = currentMask;
+    if (type === "charge") {
+      if (enable) {
+        newMask = currentMask & ~0x02;  // Clear bit 1 to enable charging
+      } else {
+        newMask = currentMask | 0x02;   // Set bit 1 to block charging
+      }
+    } else { // discharge
+      if (enable) {
+        newMask = currentMask & ~0x01;  // Clear bit 0 to enable discharging
+      } else {
+        newMask = currentMask | 0x01;   // Set bit 0 to block discharging
+      }
+    }
+    
+    console.log(`[MOSFET] ${type} ${enable ? "ON" : "OFF"}: oldMask=0x${currentMask.toString(16).padStart(4, '0')} newMask=0x${newMask.toString(16).padStart(4, '0')}`);
+    
+    // Build write command: DD 5A E1 02 [VAL_L] [VAL_H] [CHKSUM] 77
+    const valL = newMask & 0xff;
+    const valH = (newMask >> 8) & 0xff;
+    const writePayload = new Uint8Array([0xe1, 0x02, valL, valH]);
+    const writeChk = jbdChecksum(writePayload);
+    const frame = new Uint8Array([0xdd, 0x5a, 0xe1, 0x02, valL, valH, (writeChk >> 8) & 0xff, writeChk & 0xff, 0x77]);
     
     // DEBUG: Log the actual command being sent
     const frameHex = toHex(frame);
@@ -775,6 +826,12 @@ export default function BlePage() {
     // Refresh data
     await writeCmd(new Uint8Array([0xdd, 0xa5, 0x03, 0x00, 0xff, 0xfd, 0x77]));
     console.log(`[MOSFET] Refresh data request sent`);
+    
+    // Exit factory mode
+    const saveCmd = new Uint8Array([0xdd, 0x5a, 0x01, 0x02, 0x28, 0x28, 0xff, 0xad, 0x77]);
+    console.log("[MOSFET] Exiting factory mode:", toHex(saveCmd));
+    await writeCmd(saveCmd);
+    
     setTimeout(() => setMosCmd(null), 1500);
   }, [writeCmd]);
 
