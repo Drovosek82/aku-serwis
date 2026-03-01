@@ -60,6 +60,10 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 - [x] Removed all console.log/console.warn debug statements from ble/page.tsx
 - [x] Cleaned up unused variables and commented code from ble/page.tsx
 - [x] Fix JBD BMS: MOSFET status, EEPROM reading, and balancing display
+- [x] Parse MOSFET status from E1 command (more reliable than from 0x03 data)
+- [x] Add E1 command to periodic data refresh for accurate MOSFET status
+- [x] Fix temperature parsing: NTC count at byte 22, temps start at byte 24
+- [x] Handle JBD models with bit4=charge, bit5=discharge in MOSFET byte
 
 | File/Directory | Purpose | Status |
 |----------------|---------|--------|
