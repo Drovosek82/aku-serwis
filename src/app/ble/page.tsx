@@ -42,7 +42,8 @@ type BmsType = keyof typeof BMS_PROFILES;
 
 // ─── JBD EEPROM Parameter Definitions ────────────────────────────────────────
 // JBD EEPROM registers (read via 0xE1, write via 0xE2)
-// Format: { addr, name, unit, scale, signed }
+// Full register map from 0x10 to 0xAA as per JBD documentation
+// Format: { addr, name, unit, scale, signed, category }
 interface EepromParam {
   addr: number;
   name: string;
@@ -50,26 +51,70 @@ interface EepromParam {
   scale: number;
   signed: boolean;
   bytes: 2 | 4;
+  category: string;
 }
 
+// Comprehensive JBD EEPROM register map
 const JBD_EEPROM_PARAMS: EepromParam[] = [
-  { addr: 0x10, name: "Напруга захисту від перезаряду (клітинка)", unit: "мВ", scale: 1, signed: false, bytes: 2 },
-  { addr: 0x11, name: "Напруга відновлення перезаряду (клітинка)", unit: "мВ", scale: 1, signed: false, bytes: 2 },
-  { addr: 0x12, name: "Напруга захисту від надрозряду (клітинка)", unit: "мВ", scale: 1, signed: false, bytes: 2 },
-  { addr: 0x13, name: "Напруга відновлення надрозряду (клітинка)", unit: "мВ", scale: 1, signed: false, bytes: 2 },
-  { addr: 0x14, name: "Захист від перезаряду (пакет)", unit: "мВ", scale: 1, signed: false, bytes: 2 },
-  { addr: 0x15, name: "Захист від надрозряду (пакет)", unit: "мВ", scale: 1, signed: false, bytes: 2 },
-  { addr: 0x16, name: "Захист від надструму заряду", unit: "мА", scale: 10, signed: false, bytes: 2 },
-  { addr: 0x17, name: "Захист від надструму розряду", unit: "мА", scale: 10, signed: false, bytes: 2 },
-  { addr: 0x18, name: "Захист від надтемператури заряду", unit: "°C×10", scale: 1, signed: true, bytes: 2 },
-  { addr: 0x19, name: "Захист від надтемператури розряду", unit: "°C×10", scale: 1, signed: true, bytes: 2 },
-  { addr: 0x1A, name: "Захист від низької температури заряду", unit: "°C×10", scale: 1, signed: true, bytes: 2 },
-  { addr: 0x1B, name: "Захист від низької температури розряду", unit: "°C×10", scale: 1, signed: true, bytes: 2 },
-  { addr: 0x1C, name: "Ємність батареї", unit: "мАг", scale: 10, signed: false, bytes: 2 },
-  { addr: 0x1D, name: "Кількість клітинок", unit: "шт", scale: 1, signed: false, bytes: 2 },
-  { addr: 0x1E, name: "Кількість датчиків температури", unit: "шт", scale: 1, signed: false, bytes: 2 },
-  { addr: 0x1F, name: "Рівень заряду (SOC)", unit: "%", scale: 1, signed: false, bytes: 2 },
-  { addr: 0x20, name: "Кількість циклів", unit: "цикл", scale: 1, signed: false, bytes: 2 },
+  // 1. Basic Settings & SOC Curve
+  { addr: 0x10, name: "Design Capacity (Nominal)", unit: "10mAh", scale: 1, signed: false, bytes: 2, category: "Basic" },
+  { addr: 0x11, name: "Cycle Capacity (Full charge)", unit: "10mAh", scale: 1, signed: false, bytes: 2, category: "Basic" },
+  { addr: 0x12, name: "100% SOC Cell Voltage", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Basic" },
+  { addr: 0x32, name: "80% SOC Cell Voltage", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Basic" },
+  { addr: 0x33, name: "60% SOC Cell Voltage", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Basic" },
+  { addr: 0x34, name: "40% SOC Cell Voltage", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Basic" },
+  { addr: 0x35, name: "20% SOC Cell Voltage", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Basic" },
+  { addr: 0x13, name: "0% SOC Cell Voltage (Empty)", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Basic" },
+  { addr: 0x14, name: "Self-Discharge Rate", unit: "0.1%/day", scale: 1, signed: false, bytes: 2, category: "Basic" },
+
+  // 2. Voltage Protection (Pack & Cell)
+  { addr: 0x20, name: "Pack Over Voltage (POVP)", unit: "10mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
+  { addr: 0x21, name: "POVP Release (Recovery)", unit: "10mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
+  { addr: 0x22, name: "Pack Under Voltage (PUVP)", unit: "10mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
+  { addr: 0x23, name: "PUVP Release (Recovery)", unit: "10mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
+  { addr: 0x24, name: "Cell Over Voltage (COVP)", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
+  { addr: 0x25, name: "COVP Release (Recovery)", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
+  { addr: 0x26, name: "Cell Under Voltage (CUVP)", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
+  { addr: 0x27, name: "CUVP Release (Recovery)", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
+  { addr: 0x36, name: "Secondary Cell Over Voltage", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
+  { addr: 0x37, name: "Secondary Cell Under Voltage", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
+
+  // 3. Temperature Protection
+  { addr: 0x18, name: "Charge Over-Temp Protection", unit: "0.1K", scale: 1, signed: true, bytes: 2, category: "Temperature" },
+  { addr: 0x19, name: "Charge Over-Temp Release", unit: "0.1K", scale: 1, signed: true, bytes: 2, category: "Temperature" },
+  { addr: 0x1A, name: "Charge Under-Temp Protection", unit: "0.1K", scale: 1, signed: true, bytes: 2, category: "Temperature" },
+  { addr: 0x1B, name: "Charge Under-Temp Release", unit: "0.1K", scale: 1, signed: true, bytes: 2, category: "Temperature" },
+  { addr: 0x1C, name: "Discharge Over-Temp Protection", unit: "0.1K", scale: 1, signed: true, bytes: 2, category: "Temperature" },
+  { addr: 0x1D, name: "Discharge Over-Temp Release", unit: "0.1K", scale: 1, signed: true, bytes: 2, category: "Temperature" },
+  { addr: 0x1E, name: "Discharge Under-Temp Protection", unit: "0.1K", scale: 1, signed: true, bytes: 2, category: "Temperature" },
+  { addr: 0x1F, name: "Discharge Under-Temp Release", unit: "0.1K", scale: 1, signed: true, bytes: 2, category: "Temperature" },
+
+  // 4. Current & Protection Config
+  { addr: 0x28, name: "Charge Over-Current Protection", unit: "10mA", scale: 1, signed: false, bytes: 2, category: "Current" },
+  { addr: 0x29, name: "Discharge Over-Current Protection", unit: "10mA", scale: 1, signed: false, bytes: 2, category: "Current" },
+  { addr: 0x2A, name: "Balance Start Voltage", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Current" },
+  { addr: 0x2B, name: "Balance Window (Precision)", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Current" },
+  { addr: 0x2C, name: "Shunt Resistor Value", unit: "0.1mΩ", scale: 1, signed: false, bytes: 2, category: "Current" },
+  { addr: 0x2D, name: "Function Configuration Bits", unit: "Flags", scale: 1, signed: false, bytes: 2, category: "Current" },
+  { addr: 0x2E, name: "NTC Configuration", unit: "Flags", scale: 1, signed: false, bytes: 2, category: "Current" },
+  { addr: 0x2F, name: "Number of Cells (S)", unit: "Count", scale: 1, signed: false, bytes: 2, category: "Current" },
+  { addr: 0x30, name: "FET/LED/Hardware Options", unit: "Flags", scale: 1, signed: false, bytes: 2, category: "Current" },
+  { addr: 0x38, name: "Short Circuit Protection", unit: "RAW", scale: 1, signed: false, bytes: 2, category: "Current" },
+
+  // 5. Protection Delays
+  { addr: 0x3A, name: "Charge OT Delay", unit: "s", scale: 1, signed: false, bytes: 2, category: "Delays" },
+  { addr: 0x3B, name: "Discharge OT Delay", unit: "s", scale: 1, signed: false, bytes: 2, category: "Delays" },
+  { addr: 0x3C, name: "POVP Delay", unit: "s", scale: 1, signed: false, bytes: 2, category: "Delays" },
+  { addr: 0x3D, name: "COVP Delay", unit: "s", scale: 1, signed: false, bytes: 2, category: "Delays" },
+  { addr: 0x3E, name: "Charge Over-Current Delay", unit: "s", scale: 1, signed: false, bytes: 2, category: "Delays" },
+  { addr: 0x3F, name: "Discharge Over-Current Delay", unit: "s", scale: 1, signed: false, bytes: 2, category: "Delays" },
+
+  // 6. Calibration
+  { addr: 0x71, name: "Current Calibration (Idle offset)", unit: "Offset", scale: 1, signed: true, bytes: 2, category: "Calibration" },
+  { addr: 0x72, name: "Current Calibration (Load gain)", unit: "Gain", scale: 1, signed: false, bytes: 2, category: "Calibration" },
+
+  // 7. Protection History
+  { addr: 0xAA, name: "Protection History / Error Counters", unit: "Count", scale: 1, signed: false, bytes: 2, category: "History" },
 ];
 
 // ─── Interfaces ───────────────────────────────────────────────────────────────
@@ -735,6 +780,35 @@ export default function BlePage() {
     setTimeout(() => setMosCmd(null), 1500);
   }, [writeCmd]);
 
+  // ─── Factory Mode & Save/Exit (JBD EEPROM) ─────────────────────────────────
+  // Factory Mode activation: DD 5A 00 02 56 78 FF 30 77
+  // This unlocks EEPROM write operations
+  const enterFactoryMode = useCallback(async () => {
+    if (bmsTypeRef.current !== "JBD") {
+      setError("Factory Mode доступний лише для JBD BMS");
+      return;
+    }
+    const factoryCmd = new Uint8Array([0xdd, 0x5a, 0x00, 0x02, 0x56, 0x78, 0xff, 0x30, 0x77]);
+    console.log("[Factory] Activating factory mode:", toHex(factoryCmd));
+    await writeCmd(factoryCmd);
+    setMosCmd("FACTORY");
+    setTimeout(() => setMosCmd(null), 2000);
+  }, [writeCmd]);
+
+  // Save & Exit: DD 5A 01 02 28 28 FF AD 77
+  // This commits EEPROM changes and exits factory mode
+  const saveAndExit = useCallback(async () => {
+    if (bmsTypeRef.current !== "JBD") {
+      setError("Збереження доступне лише для JBD BMS");
+      return;
+    }
+    const saveCmd = new Uint8Array([0xdd, 0x5a, 0x01, 0x02, 0x28, 0x28, 0xff, 0xad, 0x77]);
+    console.log("[Factory] Saving and exiting:", toHex(saveCmd));
+    await writeCmd(saveCmd);
+    setMosCmd("SAVED");
+    setTimeout(() => setMosCmd(null), 2000);
+  }, [writeCmd]);
+
   // ─── EEPROM Read/Write (JBD only) ─────────────────────────────────────────
   // JBD EEPROM read: DD A5 E1 04 [ADDR_H] [ADDR_L] [LEN_H] [LEN_L] [CHKSUM_H] [CHKSUM_L] 77
   // JBD EEPROM write: DD 5A E2 04 [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHKSUM_H] [CHKSUM_L] 77
@@ -1239,113 +1313,158 @@ export default function BlePage() {
             <div className="bg-gray-900 border border-orange-500/30 rounded-xl p-4">
               <div className="flex items-center justify-between mb-4">
                 <div>
-                  <h3 className="text-sm font-semibold text-orange-300">EEPROM — Параметри захисту JBD BMS</h3>
-                  <p className="text-xs text-gray-500 mt-0.5">Читання та запис налаштувань захисту через команди 0xE1/0xE2</p>
+                  <h3 className="text-sm font-semibold text-orange-300">EEPROM — Повна карта регістрів JBD BMS (0x10-0xAA)</h3>
+                  <p className="text-xs text-gray-500 mt-0.5">
+                    <span className="text-blue-400"> Factory Mode: DD 5A 00 02 56 78 FF 30 77</span> → 
+                    <span className="text-green-400"> Зберегти: DD 5A 01 02 28 28 FF AD 77</span>
+                  </p>
                 </div>
-                <button
-                  onClick={loadAllEeprom}
-                  disabled={eepromLoading}
-                  className="text-xs px-3 py-1.5 rounded-lg bg-orange-600/70 hover:bg-orange-500/70 text-white disabled:opacity-50 transition-colors flex items-center gap-1.5"
-                >
-                  {eepromLoading ? (
-                    <>
-                      <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                      </svg>
-                      Читання...
-                    </>
-                  ) : "Читати всі"}
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={enterFactoryMode}
+                    disabled={!!mosCmd}
+                    className="text-xs px-3 py-1.5 rounded-lg bg-blue-600/70 hover:bg-blue-500/70 text-white disabled:opacity-50 transition-colors"
+                    title="Активувати Factory Mode для запису EEPROM"
+                  >
+                    🔓 Factory
+                  </button>
+                  <button
+                    onClick={saveAndExit}
+                    disabled={!!mosCmd}
+                    className="text-xs px-3 py-1.5 rounded-lg bg-green-600/70 hover:bg-green-500/70 text-white disabled:opacity-50 transition-colors"
+                    title="Зберегти зміни та вийти з Factory Mode"
+                  >
+                    💾 Зберегти
+                  </button>
+                  <button
+                    onClick={loadAllEeprom}
+                    disabled={eepromLoading || !!mosCmd}
+                    className="text-xs px-3 py-1.5 rounded-lg bg-orange-600/70 hover:bg-orange-500/70 text-white disabled:opacity-50 transition-colors flex items-center gap-1.5"
+                  >
+                    {eepromLoading ? (
+                      <>
+                        <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                          <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                        </svg>
+                        Читання...
+                      </>
+                    ) : "Читати всі"}
+                  </button>
+                </div>
               </div>
 
-              <div className="overflow-x-auto">
-                <table className="w-full text-xs">
-                  <thead>
-                    <tr className="text-gray-500 border-b border-gray-800">
-                      <th className="text-left py-1.5 pr-3">Адреса</th>
-                      <th className="text-left py-1.5 pr-3">Параметр</th>
-                      <th className="text-right py-1.5 pr-3">Значення</th>
-                      <th className="text-right py-1.5">Дії</th>
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {JBD_EEPROM_PARAMS.map((param) => {
-                      const val = eepromValues[param.addr];
-                      const isEditing = eepromWriteAddr === param.addr;
-                      return (
-                        <tr key={param.addr} className="border-b border-gray-800/50 hover:bg-gray-800/30">
-                          <td className="py-1.5 pr-3 font-mono text-gray-500">0x{param.addr.toString(16).toUpperCase().padStart(2, "0")}</td>
-                          <td className="py-1.5 pr-3 text-gray-300">{param.name}</td>
-                          <td className="py-1.5 pr-3 text-right font-mono">
-                            {val ? (
-                              <span className="text-green-300">
-                                {val.raw} <span className="text-gray-500">{param.unit}</span>
-                              </span>
-                            ) : (
-                              <span className="text-gray-600">—</span>
-                            )}
-                          </td>
-                          <td className="py-1.5 text-right">
-                            {isEditing ? (
-                              <div className="flex items-center gap-1 justify-end">
-                                <input
-                                  type="number"
-                                  value={eepromWriteVal}
-                                  onChange={e => setEepromWriteVal(e.target.value)}
-                                  className="w-20 bg-gray-800 border border-orange-500/50 rounded px-1.5 py-0.5 text-xs text-gray-200 font-mono"
-                                  placeholder="значення"
-                                  autoFocus
-                                />
-                                <button
-                                  onClick={() => {
-                                    const n = parseInt(eepromWriteVal);
-                                    if (!isNaN(n)) writeEepromParam(param.addr, n);
-                                  }}
-                                  className="text-xs px-1.5 py-0.5 rounded bg-orange-600/70 hover:bg-orange-500/70 text-white"
-                                >
-                                  ✓
-                                </button>
-                                <button
-                                  onClick={() => { setEepromWriteAddr(null); setEepromWriteVal(""); }}
-                                  className="text-xs px-1.5 py-0.5 rounded bg-gray-700 hover:bg-gray-600 text-gray-300"
-                                >
-                                  ✕
-                                </button>
-                              </div>
-                            ) : (
-                              <div className="flex items-center gap-1 justify-end">
-                                <button
-                                  onClick={() => readEepromParam(param.addr).then(v => {
-                                    if (v) setEepromValues(prev => ({ ...prev, [param.addr]: v }));
-                                  })}
-                                  className="text-xs px-1.5 py-0.5 rounded bg-gray-700 hover:bg-gray-600 text-gray-300"
-                                  title="Читати"
-                                >
-                                  ↓
-                                </button>
-                                <button
-                                  onClick={() => {
-                                    setEepromWriteAddr(param.addr);
-                                    setEepromWriteVal(val ? val.raw.toString() : "");
-                                  }}
-                                  className="text-xs px-1.5 py-0.5 rounded bg-orange-700/60 hover:bg-orange-600/60 text-orange-300"
-                                  title="Записати"
-                                >
-                                  ✎
-                                </button>
-                              </div>
-                            )}
-                          </td>
-                        </tr>
-                      );
-                    })}
-                  </tbody>
-                </table>
-              </div>
+              {/* Organized by category */}
+              {["Basic", "Voltage", "Temperature", "Current", "Delays", "Calibration", "History"].map(category => {
+                const categoryParams = JBD_EEPROM_PARAMS.filter(p => p.category === category);
+                if (categoryParams.length === 0) return null;
+                
+                return (
+                  <div key={category} className="mb-4">
+                    <h4 className="text-xs font-semibold text-orange-200 mb-2 flex items-center gap-2">
+                      <span className="w-2 h-2 rounded-full bg-orange-400"></span>
+                      {category === "Basic" && "1. Базові налаштування & SOC"}
+                      {category === "Voltage" && "2. Захист напруги (Pack & Cell)"}
+                      {category === "Temperature" && "3. Температурний захист"}
+                      {category === "Current" && "4. Струм та конфігурація"}
+                      {category === "Delays" && "5. Затримки захисту"}
+                      {category === "Calibration" && "6. Калібрування"}
+                      {category === "History" && "7. Історія захистів"}
+                    </h4>
+                    <div className="overflow-x-auto">
+                      <table className="w-full text-xs">
+                        <thead>
+                          <tr className="text-gray-500 border-b border-gray-800">
+                            <th className="text-left py-1.5 pr-3">Адреса</th>
+                            <th className="text-left py-1.5 pr-3">Параметр</th>
+                            <th className="text-right py-1.5 pr-3">Значення</th>
+                            <th className="text-right py-1.5">Дії</th>
+                          </tr>
+                        </thead>
+                        <tbody>
+                          {categoryParams.map((param) => {
+                            const val = eepromValues[param.addr];
+                            const isEditing = eepromWriteAddr === param.addr;
+                            return (
+                              <tr key={param.addr} className="border-b border-gray-800/50 hover:bg-gray-800/30">
+                                <td className="py-1.5 pr-3 font-mono text-gray-500">0x{param.addr.toString(16).toUpperCase().padStart(2, "0")}</td>
+                                <td className="py-1.5 pr-3 text-gray-300">{param.name}</td>
+                                <td className="py-1.5 pr-3 text-right font-mono">
+                                  {val ? (
+                                    <span className="text-green-300">
+                                      {val.raw} <span className="text-gray-500">{param.unit}</span>
+                                    </span>
+                                  ) : (
+                                    <span className="text-gray-600">—</span>
+                                  )}
+                                </td>
+                                <td className="py-1.5 text-right">
+                                  {isEditing ? (
+                                    <div className="flex items-center gap-1 justify-end">
+                                      <input
+                                        type="number"
+                                        value={eepromWriteVal}
+                                        onChange={e => setEepromWriteVal(e.target.value)}
+                                        className="w-20 bg-gray-800 border border-orange-500/50 rounded px-1.5 py-0.5 text-xs text-gray-200 font-mono"
+                                        placeholder="значення"
+                                        autoFocus
+                                      />
+                                      <button
+                                        onClick={() => {
+                                          const n = parseInt(eepromWriteVal);
+                                          if (!isNaN(n)) writeEepromParam(param.addr, n);
+                                        }}
+                                        className="text-xs px-1.5 py-0.5 rounded bg-orange-600/70 hover:bg-orange-500/70 text-white"
+                                      >
+                                        ✓
+                                      </button>
+                                      <button
+                                        onClick={() => { setEepromWriteAddr(null); setEepromWriteVal(""); }}
+                                        className="text-xs px-1.5 py-0.5 rounded bg-gray-700 hover:bg-gray-600 text-gray-300"
+                                      >
+                                        ✕
+                                      </button>
+                                    </div>
+                                  ) : (
+                                    <div className="flex items-center gap-1 justify-end">
+                                      <button
+                                        onClick={() => readEepromParam(param.addr).then(v => {
+                                          if (v) setEepromValues(prev => ({ ...prev, [param.addr]: v }));
+                                        })}
+                                        disabled={!!mosCmd}
+                                        className="text-xs px-1.5 py-0.5 rounded bg-gray-700 hover:bg-gray-600 text-gray-300 disabled:opacity-50"
+                                        title="Читати"
+                                      >
+                                        ↓
+                                      </button>
+                                      <button
+                                        onClick={() => {
+                                          setEepromWriteAddr(param.addr);
+                                          setEepromWriteVal(val ? val.raw.toString() : "");
+                                        }}
+                                        disabled={!!mosCmd}
+                                        className="text-xs px-1.5 py-0.5 rounded bg-orange-700/60 hover:bg-orange-600/60 text-orange-300 disabled:opacity-50"
+                                        title="Записати"
+                                      >
+                                        ✎
+                                      </button>
+                                    </div>
+                                  )}
+                                </td>
+                              </tr>
+                            );
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  </div>
+                );
+              })}
 
               <div className="mt-3 p-2 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
                 <p className="text-xs text-yellow-400">
-                  ⚠️ Зміна параметрів EEPROM може вплинути на захист батареї. Змінюйте лише якщо розумієте наслідки.
+                  ⚠️ Зміна параметрів EEPROM може вплинути на захист батареї. 
+                  Спочатку натисніть <span className="text-blue-300 font-semibold">Factory</span>, потім змінюйте параметри, 
+                  потім натисніть <span className="text-green-300 font-semibold">Зберегти</span>.
                 </p>
               </div>
             </div>
