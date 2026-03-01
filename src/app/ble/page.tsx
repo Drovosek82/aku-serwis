@@ -72,10 +72,18 @@ function jbdChecksum(data: Uint8Array): number {
 function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
   // JBD frame: DD [CMD] [STATUS 00=ok] [LEN] [DATA...] [CHKSUM_H] [CHKSUM_L] 77
   // CMD 0x03 = basic info, CMD 0x04 = cell voltages
-  let voltage = 0, current = 0, soc = 0, cycles = 0, capacity = 100, remainingCapacity = 0;
+  // Use undefined for fields not present in this packet so merging with ?? works correctly
+  let voltage: number | undefined;
+  let current: number | undefined;
+  let soc: number | undefined;
+  let cycles: number | undefined;
+  let capacity: number | undefined;
+  let remainingCapacity: number | undefined;
+  let chargeMos: boolean | undefined;
+  let dischargeMos: boolean | undefined;
+  let balancing: boolean | undefined;
   const cells: number[] = [];
   const temps: number[] = [];
-  let chargeMos = true, dischargeMos = true, balancing = false;
   let found = false;
 
   let i = 0;
@@ -134,18 +142,17 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
 
   if (!found) return null;
   return {
-    voltage,
-    current,
-    soc,
-    temperature: temps,
-    cellVoltages: cells,
-    cycles,
-    capacity,
-    remainingCapacity,
-    chargeMos,
-    dischargeMos,
-    balancing,
-    cellCount: cells.length,
+    ...(voltage !== undefined && { voltage }),
+    ...(current !== undefined && { current }),
+    ...(soc !== undefined && { soc }),
+    ...(cycles !== undefined && { cycles }),
+    ...(capacity !== undefined && { capacity }),
+    ...(remainingCapacity !== undefined && { remainingCapacity }),
+    ...(chargeMos !== undefined && { chargeMos }),
+    ...(dischargeMos !== undefined && { dischargeMos }),
+    ...(balancing !== undefined && { balancing }),
+    ...(temps.length > 0 && { temperature: temps }),
+    ...(cells.length > 0 && { cellVoltages: cells, cellCount: cells.length }),
     status: "OK",
     bmsType: "JBD",
   };
