@@ -2,13 +2,37 @@
 
 import { useState, useCallback, useRef } from "react";
 
-interface BleDevice {
-  id: string;
-  name: string;
-  rssi: number;
-  serviceUUIDs: string[];
-  isBms: boolean;
-}
+// ─── BMS Protocol Definitions ────────────────────────────────────────────────
+
+const BMS_PROFILES = {
+  JK: {
+    name: "JK BMS",
+    serviceUUID: "0000ff00-0000-1000-8000-00805f9b34fb",
+    notifyUUID: "0000ff01-0000-1000-8000-00805f9b34fb",
+    writeUUID: "0000ff02-0000-1000-8000-00805f9b34fb",
+    // JK activation command
+    activationCmd: new Uint8Array([0xaa, 0x55, 0x90, 0xeb]),
+  },
+  DALY: {
+    name: "DALY BMS",
+    serviceUUID: "0000fff0-0000-1000-8000-00805f9b34fb",
+    notifyUUID: "0000fff1-0000-1000-8000-00805f9b34fb",
+    writeUUID: "0000fff2-0000-1000-8000-00805f9b34fb",
+    // DALY: request basic info (0x90), cell voltages (0x95), temperatures (0x96)
+    activationCmd: new Uint8Array([0xa5, 0x40, 0x90, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x7d]),
+  },
+  ANT: {
+    name: "ANT BMS",
+    serviceUUID: "0000ffe0-0000-1000-8000-00805f9b34fb",
+    notifyUUID: "0000ffe1-0000-1000-8000-00805f9b34fb",
+    writeUUID: null, // ANT is notify-only
+    activationCmd: null,
+  },
+} as const;
+
+type BmsType = keyof typeof BMS_PROFILES;
+
+// ─── Interfaces ───────────────────────────────────────────────────────────────
 
 interface BmsData {
   voltage: number;
@@ -24,40 +48,216 @@ interface BmsData {
   chargeMos: boolean;
   dischargeMos: boolean;
   cellCount: number;
+  rawFrames: string[];
+  bmsType: BmsType | "UNKNOWN";
 }
 
-const MOCK_DEVICES: BleDevice[] = [
-  { id: "AA:BB:CC:DD:EE:01", name: "JK-BMS-24S", rssi: -62, serviceUUIDs: ["0000ff00-0000-1000-8000-00805f9b34fb"], isBms: true },
-  { id: "AA:BB:CC:DD:EE:02", name: "DALY-BMS-16S", rssi: -75, serviceUUIDs: ["0000fff0-0000-1000-8000-00805f9b34fb"], isBms: true },
-  { id: "AA:BB:CC:DD:EE:03", name: "ANT-BMS-20S", rssi: -81, serviceUUIDs: ["0000ffe0-0000-1000-8000-00805f9b34fb"], isBms: true },
-  { id: "AA:BB:CC:DD:EE:04", name: "Unknown Device", rssi: -88, serviceUUIDs: ["0000180f-0000-1000-8000-00805f9b34fb"], isBms: false },
-];
+// ─── BMS Parsers ─────────────────────────────────────────────────────────────
 
-function generateMockBmsData(cellCount: number = 16): BmsData {
-  const cells = Array.from({ length: cellCount }, () =>
-    parseFloat((3.2 + Math.random() * 0.25).toFixed(3))
-  );
-  const voltage = parseFloat(cells.reduce((s, v) => s + v, 0).toFixed(2));
-  const soc = Math.floor(Math.random() * 60) + 30;
+function parseJK(buf: Uint8Array): Partial<BmsData> | null {
+  // JK BMS frame: starts with 0x4E 0x57, length at bytes 2-3
+  // Find frame start
+  let start = -1;
+  for (let i = 0; i < buf.length - 1; i++) {
+    if (buf[i] === 0x4e && buf[i + 1] === 0x57) { start = i; break; }
+  }
+  if (start < 0 || buf.length < start + 11) return null;
+
+  const view = new DataView(buf.buffer, buf.byteOffset + start);
+  const frameLen = view.getUint16(2, false);
+  if (buf.length < start + frameLen + 4) return null;
+
+  const cells: number[] = [];
+  const temps: number[] = [];
+  let voltage = 0, current = 0, soc = 0, cycles = 0, capacity = 100;
+  let chargeMos = true, dischargeMos = true, balancing = false;
+
+  // Parse TLV records starting at offset 11
+  let pos = start + 11;
+  while (pos < start + frameLen - 4) {
+    const tag = buf[pos];
+    const len = buf[pos + 1];
+    if (pos + 2 + len > buf.length) break;
+    const val = new DataView(buf.buffer, buf.byteOffset + pos + 2, len);
+
+    if (tag === 0x79 && len >= 2) {
+      // Cell voltages: 2 bytes each, in mV
+      for (let i = 0; i + 1 < len; i += 2) {
+        cells.push(val.getUint16(i, false) / 1000);
+      }
+    } else if (tag === 0x80 && len >= 2) {
+      temps.push(val.getUint16(0, false) / 10 - 273.15);
+    } else if (tag === 0x81 && len >= 2) {
+      temps.push(val.getUint16(0, false) / 10 - 273.15);
+    } else if (tag === 0x83 && len >= 4) {
+      voltage = val.getUint32(0, false) / 1000;
+    } else if (tag === 0x84 && len >= 4) {
+      const raw = val.getInt32(0, false);
+      current = raw / 1000;
+    } else if (tag === 0x85 && len >= 1) {
+      soc = buf[pos + 2];
+    } else if (tag === 0x87 && len >= 4) {
+      cycles = val.getUint32(0, false);
+    } else if (tag === 0x89 && len >= 4) {
+      capacity = val.getUint32(0, false) / 1000;
+    } else if (tag === 0xae && len >= 1) {
+      chargeMos = buf[pos + 2] === 1;
+    } else if (tag === 0xaf && len >= 1) {
+      dischargeMos = buf[pos + 2] === 1;
+    } else if (tag === 0x9b && len >= 1) {
+      balancing = buf[pos + 2] !== 0;
+    }
+    pos += 2 + len;
+  }
+
+  if (cells.length === 0 && voltage === 0) return null;
   return {
-    voltage,
-    current: parseFloat(((Math.random() - 0.3) * 20).toFixed(2)),
+    voltage: voltage || parseFloat(cells.reduce((s, v) => s + v, 0).toFixed(3)),
+    current,
     soc,
-    temperature: [
-      parseFloat((25 + Math.random() * 15).toFixed(1)),
-      parseFloat((24 + Math.random() * 15).toFixed(1)),
-    ],
+    temperature: temps.length > 0 ? temps.map(t => parseFloat(t.toFixed(1))) : [],
     cellVoltages: cells,
-    cycles: Math.floor(Math.random() * 300) + 50,
-    capacity: 100,
-    remainingCapacity: soc,
-    status: "Нормально",
-    balancing: Math.random() > 0.7,
-    chargeMos: true,
-    dischargeMos: true,
-    cellCount,
+    cycles,
+    capacity,
+    remainingCapacity: parseFloat((capacity * soc / 100).toFixed(1)),
+    chargeMos,
+    dischargeMos,
+    balancing,
+    cellCount: cells.length,
+    status: "OK",
+    bmsType: "JK",
   };
 }
+
+function parseDALY(buf: Uint8Array): Partial<BmsData> | null {
+  // DALY frame: 0xA5 0x01 CMD LEN [DATA 8 bytes] CHECKSUM
+  // Basic info (0x90): voltage(2), current(2, offset 30000), SOC(2, /10)
+  // Cell voltages (0x95): up to 3 cells per frame, 2 bytes each in mV
+  // Temperatures (0x96): up to 7 temps per frame, 1 byte each, offset 40
+
+  let voltage = 0, current = 0, soc = 0;
+  const cells: number[] = [];
+  const temps: number[] = [];
+  let cycles = 0, capacity = 100;
+  let chargeMos = true, dischargeMos = true, balancing = false;
+  let found = false;
+
+  for (let i = 0; i < buf.length - 12; i++) {
+    if (buf[i] !== 0xa5 || buf[i + 1] !== 0x01) continue;
+    const cmd = buf[i + 2];
+    const len = buf[i + 3];
+    if (i + 4 + len + 1 > buf.length) continue;
+    const data = new DataView(buf.buffer, buf.byteOffset + i + 4, len);
+
+    if (cmd === 0x90 && len >= 8) {
+      voltage = data.getUint16(0, false) / 10;
+      current = (data.getUint16(2, false) - 30000) / 10;
+      soc = data.getUint16(4, false) / 10;
+      found = true;
+    } else if (cmd === 0x95 && len >= 8) {
+      // Frame N contains cells (N-1)*3+1 to (N-1)*3+3
+      const frameN = buf[i + 4];
+      for (let c = 0; c < 3; c++) {
+        const mv = data.getUint16(1 + c * 2, false);
+        if (mv > 0) cells[(frameN - 1) * 3 + c] = mv / 1000;
+      }
+      found = true;
+    } else if (cmd === 0x96 && len >= 8) {
+      const numTemps = buf[i + 4];
+      for (let t = 0; t < numTemps && t < 7; t++) {
+        temps.push(buf[i + 5 + t] - 40);
+      }
+      found = true;
+    } else if (cmd === 0x97 && len >= 8) {
+      balancing = data.getUint16(0, false) !== 0 || data.getUint16(2, false) !== 0;
+    } else if (cmd === 0x98 && len >= 8) {
+      chargeMos = (buf[i + 4] & 0x01) !== 0;
+      dischargeMos = (buf[i + 4] & 0x02) !== 0;
+      cycles = data.getUint16(1, false);
+    }
+  }
+
+  if (!found) return null;
+  const filteredCells = cells.filter(Boolean);
+  return {
+    voltage,
+    current,
+    soc,
+    temperature: temps,
+    cellVoltages: filteredCells,
+    cycles,
+    capacity,
+    remainingCapacity: parseFloat((capacity * soc / 100).toFixed(1)),
+    chargeMos,
+    dischargeMos,
+    balancing,
+    cellCount: filteredCells.length,
+    status: "OK",
+    bmsType: "DALY",
+  };
+}
+
+function parseANT(buf: Uint8Array): Partial<BmsData> | null {
+  // ANT BMS: 0xAA 0x55 ... variable format
+  // Basic frame starts with 0xAA 0x55, ends with checksum
+  let start = -1;
+  for (let i = 0; i < buf.length - 1; i++) {
+    if (buf[i] === 0xaa && buf[i + 1] === 0x55) { start = i; break; }
+  }
+  if (start < 0 || buf.length < start + 20) return null;
+
+  const view = new DataView(buf.buffer, buf.byteOffset + start);
+  const voltage = view.getUint16(4, false) / 100;
+  const current = (view.getInt16(6, false)) / 10;
+  const soc = buf[start + 8];
+  const capacity = view.getUint16(9, false) / 10;
+
+  const cells: number[] = [];
+  const numCells = buf[start + 11];
+  for (let i = 0; i < numCells && start + 12 + i * 2 + 1 < buf.length; i++) {
+    cells.push(view.getUint16(12 + i * 2, false) / 1000);
+  }
+
+  const tempOffset = 12 + numCells * 2;
+  const temps: number[] = [];
+  if (start + tempOffset + 2 < buf.length) {
+    temps.push(view.getInt16(tempOffset, false) / 10);
+    temps.push(view.getInt16(tempOffset + 2, false) / 10);
+  }
+
+  if (voltage === 0 && cells.length === 0) return null;
+  return {
+    voltage,
+    current,
+    soc,
+    temperature: temps,
+    cellVoltages: cells,
+    cycles: 0,
+    capacity,
+    remainingCapacity: parseFloat((capacity * soc / 100).toFixed(1)),
+    chargeMos: true,
+    dischargeMos: true,
+    balancing: false,
+    cellCount: cells.length,
+    status: "OK",
+    bmsType: "ANT",
+  };
+}
+
+function toHex(buf: Uint8Array): string {
+  return Array.from(buf).map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
+}
+
+function detectBmsType(serviceUUIDs: string[]): BmsType | null {
+  for (const [type, profile] of Object.entries(BMS_PROFILES)) {
+    if (serviceUUIDs.some(u => u.toLowerCase() === profile.serviceUUID)) {
+      return type as BmsType;
+    }
+  }
+  return null;
+}
+
+// ─── Sub-components ───────────────────────────────────────────────────────────
 
 function RssiBar({ rssi }: { rssi: number }) {
   const pct = Math.max(0, Math.min(100, ((rssi + 100) / 60) * 100));
@@ -107,181 +307,312 @@ function CellGrid({ cells }: { cells: number[] }) {
   );
 }
 
+// ─── Main Page ────────────────────────────────────────────────────────────────
+
 export default function BlePage() {
   const [scanning, setScanning] = useState(false);
-  const [devices, setDevices] = useState<BleDevice[]>([]);
-  const [connected, setConnected] = useState<BleDevice | null>(null);
+  const [connected, setConnected] = useState<{ name: string; id: string } | null>(null);
   const [bmsData, setBmsData] = useState<BmsData | null>(null);
-  const [connecting, setConnecting] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
   const [autoRead, setAutoRead] = useState(false);
+  const [rawFrames, setRawFrames] = useState<string[]>([]);
+  const [showRaw, setShowRaw] = useState(false);
+  const [error, setError] = useState<string | null>(null);
   const [bleSupported] = useState(() => typeof navigator !== "undefined" && "bluetooth" in navigator);
+
+  // Refs to hold live BLE objects
+  const bleDeviceRef = useRef<BluetoothDevice | null>(null);
+  const notifyCharRef = useRef<BluetoothRemoteGATTCharacteristic | null>(null);
+  const writeCharRef = useRef<BluetoothRemoteGATTCharacteristic | null>(null);
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const frameBufferRef = useRef<Uint8Array>(new Uint8Array(0));
+  const bmsTypeRef = useRef<BmsType | "UNKNOWN">("UNKNOWN");
+  const rawFramesRef = useRef<string[]>([]);
+
+  // Accumulate incoming BLE notification chunks and try to parse
+  const handleNotification = useCallback((event: Event) => {
+    const char = event.target as BluetoothRemoteGATTCharacteristic;
+    const chunk = new Uint8Array(char.value!.buffer);
+
+    // Append chunk to buffer
+    const combined = new Uint8Array(frameBufferRef.current.length + chunk.length);
+    combined.set(frameBufferRef.current);
+    combined.set(chunk, frameBufferRef.current.length);
+    frameBufferRef.current = combined;
+
+    const hexStr = toHex(chunk);
+    rawFramesRef.current = [hexStr, ...rawFramesRef.current].slice(0, 20);
+    setRawFrames([...rawFramesRef.current]);
+
+    // Try to parse with known protocols
+    const buf = frameBufferRef.current;
+    let parsed: Partial<BmsData> | null = null;
+
+    if (bmsTypeRef.current === "JK" || bmsTypeRef.current === "UNKNOWN") {
+      parsed = parseJK(buf);
+      if (parsed) bmsTypeRef.current = "JK";
+    }
+    if (!parsed && (bmsTypeRef.current === "DALY" || bmsTypeRef.current === "UNKNOWN")) {
+      parsed = parseDALY(buf);
+      if (parsed) bmsTypeRef.current = "DALY";
+    }
+    if (!parsed && (bmsTypeRef.current === "ANT" || bmsTypeRef.current === "UNKNOWN")) {
+      parsed = parseANT(buf);
+      if (parsed) bmsTypeRef.current = "ANT";
+    }
+
+    if (parsed) {
+      setBmsData(prev => ({
+        voltage: parsed!.voltage ?? prev?.voltage ?? 0,
+        current: parsed!.current ?? prev?.current ?? 0,
+        soc: parsed!.soc ?? prev?.soc ?? 0,
+        temperature: parsed!.temperature ?? prev?.temperature ?? [],
+        cellVoltages: parsed!.cellVoltages ?? prev?.cellVoltages ?? [],
+        cycles: parsed!.cycles ?? prev?.cycles ?? 0,
+        capacity: parsed!.capacity ?? prev?.capacity ?? 100,
+        remainingCapacity: parsed!.remainingCapacity ?? prev?.remainingCapacity ?? 0,
+        status: parsed!.status ?? "OK",
+        balancing: parsed!.balancing ?? prev?.balancing ?? false,
+        chargeMos: parsed!.chargeMos ?? prev?.chargeMos ?? true,
+        dischargeMos: parsed!.dischargeMos ?? prev?.dischargeMos ?? true,
+        cellCount: parsed!.cellCount ?? prev?.cellCount ?? 0,
+        rawFrames: rawFramesRef.current,
+        bmsType: bmsTypeRef.current,
+      }));
+      // Clear buffer after successful parse to avoid stale data
+      frameBufferRef.current = new Uint8Array(0);
+    } else if (buf.length > 512) {
+      // Buffer too large without a valid frame — clear it
+      frameBufferRef.current = new Uint8Array(0);
+    }
+  }, []);
+
+  const sendActivationCmd = useCallback(async () => {
+    const writeChar = writeCharRef.current;
+    if (!writeChar) return;
+    const bmsType = bmsTypeRef.current;
+    if (bmsType === "UNKNOWN") return;
+    const profile = BMS_PROFILES[bmsType as BmsType];
+    if (profile.activationCmd) {
+      try {
+        await writeChar.writeValueWithoutResponse(profile.activationCmd);
+      } catch {
+        try {
+          await writeChar.writeValue(profile.activationCmd);
+        } catch { /* ignore */ }
+      }
+    }
+  }, []);
 
   const startScan = useCallback(async () => {
+    if (!bleSupported) { setError("Web Bluetooth не підтримується. Використовуйте Chrome/Edge на ПК або Android."); return; }
+    setError(null);
     setScanning(true);
-    setDevices([]);
 
-    if (bleSupported) {
-      try {
-        const device = await (navigator as Navigator & { bluetooth: { requestDevice: (opts: object) => Promise<{ id: string; name?: string }> } }).bluetooth.requestDevice({
-          acceptAllDevices: true,
-          optionalServices: [
-            "0000ff00-0000-1000-8000-00805f9b34fb",
-            "0000fff0-0000-1000-8000-00805f9b34fb",
-            "0000ffe0-0000-1000-8000-00805f9b34fb",
-          ],
-        });
-        const bleDevice: BleDevice = {
-          id: device.id,
-          name: device.name ?? "Невідомий пристрій",
-          rssi: -70,
-          serviceUUIDs: [],
-          isBms: true,
-        };
-        setDevices([bleDevice]);
-      } catch {
-        // User cancelled or error
+    try {
+      const device = await navigator.bluetooth.requestDevice({
+        acceptAllDevices: true,
+        optionalServices: Object.values(BMS_PROFILES).map(p => p.serviceUUID),
+      });
+
+      setScanning(false);
+      setConnecting(true);
+      setError(null);
+      frameBufferRef.current = new Uint8Array(0);
+      rawFramesRef.current = [];
+      bmsTypeRef.current = "UNKNOWN";
+
+      const server = await device.gatt!.connect();
+      bleDeviceRef.current = device;
+
+      // Try each BMS profile to find matching service
+      let foundType: BmsType | null = null;
+      let notifyChar: BluetoothRemoteGATTCharacteristic | null = null;
+      let writeChar: BluetoothRemoteGATTCharacteristic | null = null;
+
+      for (const [type, profile] of Object.entries(BMS_PROFILES)) {
+        try {
+          const service = await server.getPrimaryService(profile.serviceUUID);
+          foundType = type as BmsType;
+          notifyChar = await service.getCharacteristic(profile.notifyUUID);
+          if (profile.writeUUID) {
+            try { writeChar = await service.getCharacteristic(profile.writeUUID); } catch { /* optional */ }
+          }
+          break;
+        } catch { /* try next */ }
       }
-    } else {
-      // Simulate scan with mock data
-      await new Promise((r) => setTimeout(r, 2000));
-      setDevices(MOCK_DEVICES);
-    }
-    setScanning(false);
-  }, [bleSupported]);
 
-  const connect = useCallback(async (device: BleDevice) => {
-    setConnecting(device.id);
-    await new Promise((r) => setTimeout(r, 1500));
-    setConnected(device);
-    setBmsData(generateMockBmsData(device.name.includes("24S") ? 24 : device.name.includes("20S") ? 20 : 16));
-    setConnecting(null);
-  }, []);
+      // If no known profile matched, try to enumerate all services
+      if (!foundType) {
+        try {
+          const services = await server.getPrimaryServices();
+          for (const svc of services) {
+            try {
+              const chars = await svc.getCharacteristics();
+              for (const c of chars) {
+                if (c.properties.notify || c.properties.indicate) {
+                  notifyChar = c;
+                }
+                if (c.properties.write || c.properties.writeWithoutResponse) {
+                  writeChar = c;
+                }
+              }
+              if (notifyChar) break;
+            } catch { /* skip */ }
+          }
+        } catch { /* skip */ }
+      }
+
+      if (!notifyChar) {
+        setError("Не знайдено характеристику сповіщень. Перевірте, що BMS увімкнено і поруч.");
+        setConnecting(false);
+        return;
+      }
+
+      notifyCharRef.current = notifyChar;
+      writeCharRef.current = writeChar;
+      bmsTypeRef.current = foundType ?? "UNKNOWN";
+
+      await notifyChar.startNotifications();
+      notifyChar.addEventListener("characteristicvaluechanged", handleNotification);
+
+      device.addEventListener("gattserverdisconnected", () => {
+        setConnected(null);
+        setBmsData(null);
+        setAutoRead(false);
+        if (intervalRef.current) clearInterval(intervalRef.current);
+      });
+
+      setConnected({ name: device.name ?? "BMS", id: device.id });
+      setConnecting(false);
+
+      // Send activation command after short delay
+      setTimeout(async () => {
+        await sendActivationCmd();
+      }, 500);
+
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : String(err);
+      if (!msg.includes("cancelled") && !msg.includes("User cancelled")) {
+        setError(`Помилка підключення: ${msg}`);
+      }
+      setScanning(false);
+      setConnecting(false);
+    }
+  }, [bleSupported, handleNotification, sendActivationCmd]);
 
   const disconnect = useCallback(() => {
     if (intervalRef.current) clearInterval(intervalRef.current);
+    if (notifyCharRef.current) {
+      try {
+        notifyCharRef.current.removeEventListener("characteristicvaluechanged", handleNotification);
+        notifyCharRef.current.stopNotifications().catch(() => {});
+      } catch { /* ignore */ }
+    }
+    if (bleDeviceRef.current?.gatt?.connected) {
+      bleDeviceRef.current.gatt.disconnect();
+    }
+    bleDeviceRef.current = null;
+    notifyCharRef.current = null;
+    writeCharRef.current = null;
+    frameBufferRef.current = new Uint8Array(0);
     setConnected(null);
     setBmsData(null);
     setAutoRead(false);
-  }, []);
+    setRawFrames([]);
+  }, [handleNotification]);
 
-  const readData = useCallback(() => {
-    if (!connected) return;
-    setBmsData(generateMockBmsData(connected.name.includes("24S") ? 24 : connected.name.includes("20S") ? 20 : 16));
-  }, [connected]);
+  const requestData = useCallback(async () => {
+    frameBufferRef.current = new Uint8Array(0);
+    await sendActivationCmd();
+  }, [sendActivationCmd]);
 
   const toggleAutoRead = useCallback(() => {
-    setAutoRead((v) => {
+    setAutoRead(v => {
       if (!v) {
-        intervalRef.current = setInterval(readData, 3000);
+        intervalRef.current = setInterval(requestData, 3000);
       } else {
         if (intervalRef.current) clearInterval(intervalRef.current);
       }
       return !v;
     });
-  }, [readData]);
+  }, [requestData]);
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-6">
       <div className="mb-6">
         <h1 className="text-2xl font-bold text-gray-100">BLE / BMS Підключення</h1>
-        <p className="text-sm text-gray-500">Пряме підключення до BMS через Bluetooth Low Energy</p>
+        <p className="text-sm text-gray-500">Пряме підключення до BMS через Web Bluetooth API</p>
       </div>
 
       {!bleSupported && (
         <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-3 mb-4 text-sm text-yellow-300">
-          ⚠️ Web Bluetooth не підтримується у цьому браузері. Використовується симуляція. Для реального BLE використовуйте Chrome/Edge на Android або ПК.
+          ⚠️ Web Bluetooth не підтримується у цьому браузері. Використовуйте Chrome або Edge на ПК/Android.
         </div>
       )}
 
-      {/* Scan section */}
+      {error && (
+        <div className="bg-red-500/10 border border-red-500/30 rounded-xl p-3 mb-4 text-sm text-red-300">
+          ❌ {error}
+        </div>
+      )}
+
+      {/* Scan / Connect section */}
       {!connected && (
-        <div className="bg-gray-900 border border-gray-800 rounded-xl p-4 mb-4">
-          <div className="flex items-center justify-between mb-4">
-            <h2 className="font-semibold text-gray-200">Сканування пристроїв</h2>
-            <button
-              onClick={startScan}
-              disabled={scanning}
-              className="flex items-center gap-2 px-4 py-2 rounded-lg bg-blue-600 hover:bg-blue-500 text-white text-sm font-medium transition-colors disabled:opacity-50"
-            >
-              {scanning ? (
-                <>
-                  <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                  </svg>
-                  Сканування...
-                </>
-              ) : (
-                <>
-                  <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0" />
-                  </svg>
-                  Сканувати BLE
-                </>
-              )}
-            </button>
+        <div className="bg-gray-900 border border-gray-800 rounded-xl p-6 mb-4 flex flex-col items-center gap-4">
+          <div className="text-center">
+            <div className="w-16 h-16 rounded-full bg-blue-500/10 border border-blue-500/30 flex items-center justify-center mx-auto mb-3">
+              <svg className="w-8 h-8 text-blue-400" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5} d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0" />
+              </svg>
+            </div>
+            <p className="text-gray-300 font-medium">Підключитись до BMS</p>
+            <p className="text-xs text-gray-500 mt-1">Підтримуються: JK BMS, DALY BMS, ANT BMS та інші</p>
           </div>
 
-          {scanning && (
-            <div className="flex items-center gap-3 py-6 justify-center text-gray-400">
-              <div className="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full animate-spin" />
-              <span>Пошук BLE пристроїв...</span>
-            </div>
-          )}
+          <button
+            onClick={startScan}
+            disabled={scanning || connecting}
+            className="flex items-center gap-2 px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-medium transition-colors disabled:opacity-50"
+          >
+            {(scanning || connecting) ? (
+              <svg className="w-5 h-5 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+              </svg>
+            ) : (
+              <svg className="w-5 h-5" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8.111 16.404a5.5 5.5 0 017.778 0M12 20h.01m-7.08-7.071c3.904-3.905 10.236-3.905 14.141 0M1.394 9.393c5.857-5.857 15.355-5.857 21.213 0" />
+              </svg>
+            )}
+            {scanning ? "Пошук..." : connecting ? "Підключення..." : "Сканувати та підключити"}
+          </button>
 
-          {!scanning && devices.length === 0 && (
-            <p className="text-center text-gray-600 py-6">Натисніть «Сканувати BLE» для пошуку пристроїв</p>
-          )}
-
-          {devices.length > 0 && (
-            <div className="flex flex-col gap-2">
-              {devices.map((device) => (
-                <div
-                  key={device.id}
-                  className="flex items-center justify-between bg-gray-800/60 rounded-lg p-3 border border-gray-700"
-                >
-                  <div>
-                    <div className="flex items-center gap-2">
-                      <p className="font-medium text-gray-200">{device.name}</p>
-                      {device.isBms && (
-                        <span className="text-xs bg-green-500/20 text-green-400 border border-green-500/30 px-1.5 py-0.5 rounded-full">
-                          BMS
-                        </span>
-                      )}
-                    </div>
-                    <p className="text-xs text-gray-500 font-mono">{device.id}</p>
-                    <RssiBar rssi={device.rssi} />
-                  </div>
-                  <button
-                    onClick={() => connect(device)}
-                    disabled={connecting === device.id}
-                    className="px-3 py-1.5 rounded-lg bg-green-600 hover:bg-green-500 text-white text-sm font-medium transition-colors disabled:opacity-50 flex items-center gap-1.5"
-                  >
-                    {connecting === device.id ? (
-                      <svg className="w-4 h-4 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor">
-                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
-                      </svg>
-                    ) : null}
-                    {connecting === device.id ? "З'єднання..." : "Підключити"}
-                  </button>
-                </div>
-              ))}
-            </div>
-          )}
+          <p className="text-xs text-gray-600 text-center max-w-xs">
+            Браузер покаже список BLE пристроїв. Виберіть свій BMS зі списку.
+          </p>
         </div>
       )}
 
       {/* Connected BMS data */}
-      {connected && bmsData && (
+      {connected && (
         <div className="flex flex-col gap-4">
           {/* Connection header */}
-          <div className="bg-green-500/10 border border-green-500/30 rounded-xl p-3 flex items-center justify-between">
+          <div className="bg-green-500/10 border border-green-500/30 rounded-xl p-3 flex items-center justify-between flex-wrap gap-2">
             <div className="flex items-center gap-2">
               <div className="w-2.5 h-2.5 bg-green-400 rounded-full animate-pulse" />
               <span className="font-medium text-green-300">{connected.name}</span>
-              <span className="text-xs text-gray-500 font-mono">{connected.id}</span>
+              {bmsData?.bmsType && bmsData.bmsType !== "UNKNOWN" && (
+                <span className="text-xs bg-blue-500/20 text-blue-400 border border-blue-500/30 px-1.5 py-0.5 rounded-full">
+                  {BMS_PROFILES[bmsData.bmsType as BmsType]?.name ?? bmsData.bmsType}
+                </span>
+              )}
+              {bmsData?.bmsType === "UNKNOWN" && (
+                <span className="text-xs bg-yellow-500/20 text-yellow-400 border border-yellow-500/30 px-1.5 py-0.5 rounded-full">
+                  Невідомий протокол
+                </span>
+              )}
             </div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <button
                 onClick={toggleAutoRead}
                 className={`text-xs px-3 py-1.5 rounded-lg border transition-colors ${
@@ -290,13 +621,21 @@ export default function BlePage() {
                     : "bg-gray-800 border-gray-700 text-gray-400"
                 }`}
               >
-                {autoRead ? "⏱ Авто" : "⏸ Ручний"}
+                {autoRead ? "⏱ Авто 3с" : "⏸ Ручний"}
               </button>
               <button
-                onClick={readData}
+                onClick={requestData}
                 className="text-xs px-3 py-1.5 rounded-lg bg-blue-600 hover:bg-blue-500 text-white transition-colors"
               >
-                Читати
+                Запит
+              </button>
+              <button
+                onClick={() => setShowRaw(v => !v)}
+                className={`text-xs px-3 py-1.5 rounded-lg border transition-colors ${
+                  showRaw ? "bg-purple-500/20 border-purple-500/40 text-purple-400" : "bg-gray-800 border-gray-700 text-gray-400"
+                }`}
+              >
+                HEX
               </button>
               <button
                 onClick={disconnect}
@@ -307,75 +646,118 @@ export default function BlePage() {
             </div>
           </div>
 
+          {/* Waiting for data */}
+          {!bmsData && (
+            <div className="bg-gray-900 border border-gray-800 rounded-xl p-8 text-center">
+              <div className="w-8 h-8 border-2 border-blue-500 border-t-transparent rounded-full animate-spin mx-auto mb-3" />
+              <p className="text-gray-400">Очікування даних від BMS...</p>
+              <p className="text-xs text-gray-600 mt-1">Якщо дані не надходять, натисніть «Запит»</p>
+            </div>
+          )}
+
           {/* Main stats */}
-          <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
-            {[
-              { label: "Напруга", value: `${bmsData.voltage} В`, color: "text-blue-300" },
-              { label: "Струм", value: `${bmsData.current >= 0 ? "+" : ""}${bmsData.current} А`, color: bmsData.current >= 0 ? "text-green-300" : "text-orange-300" },
-              { label: "SOC", value: `${bmsData.soc}%`, color: bmsData.soc > 50 ? "text-green-300" : bmsData.soc > 20 ? "text-yellow-300" : "text-red-300" },
-              { label: "Цикли", value: `${bmsData.cycles}`, color: "text-purple-300" },
-            ].map((s) => (
-              <div key={s.label} className="bg-gray-900 border border-gray-800 rounded-xl p-3 text-center">
-                <p className="text-xs text-gray-500 mb-1">{s.label}</p>
-                <p className={`text-xl font-bold font-mono ${s.color}`}>{s.value}</p>
-              </div>
-            ))}
-          </div>
-
-          {/* Temperature & MOS */}
-          <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-            <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-              <h3 className="text-sm font-semibold text-gray-300 mb-3">Температура</h3>
-              <div className="flex gap-3">
-                {bmsData.temperature.map((t, i) => (
-                  <div key={i} className="flex-1 bg-gray-800/60 rounded-lg p-2 text-center">
-                    <p className="text-xs text-gray-500">Датчик {i + 1}</p>
-                    <p className={`text-lg font-bold font-mono ${t > 45 ? "text-red-400" : "text-yellow-300"}`}>
-                      {t}°C
-                    </p>
-                  </div>
-                ))}
-              </div>
-            </div>
-            <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-              <h3 className="text-sm font-semibold text-gray-300 mb-3">Стан MOS / Балансування</h3>
-              <div className="flex flex-col gap-2">
+          {bmsData && (
+            <>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
                 {[
-                  { label: "Зарядний MOS", value: bmsData.chargeMos },
-                  { label: "Розрядний MOS", value: bmsData.dischargeMos },
-                  { label: "Балансування", value: bmsData.balancing },
-                ].map((item) => (
-                  <div key={item.label} className="flex items-center justify-between">
-                    <span className="text-sm text-gray-400">{item.label}</span>
-                    <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${
-                      item.value
-                        ? "bg-green-500/20 text-green-400 border-green-500/30"
-                        : "bg-red-500/20 text-red-400 border-red-500/30"
-                    }`}>
-                      {item.value ? "Увімк." : "Вимк."}
-                    </span>
+                  { label: "Напруга", value: `${bmsData.voltage.toFixed(2)} В`, color: "text-blue-300" },
+                  { label: "Струм", value: `${bmsData.current >= 0 ? "+" : ""}${bmsData.current.toFixed(2)} А`, color: bmsData.current >= 0 ? "text-green-300" : "text-orange-300" },
+                  { label: "SOC", value: `${bmsData.soc.toFixed(1)}%`, color: bmsData.soc > 50 ? "text-green-300" : bmsData.soc > 20 ? "text-yellow-300" : "text-red-300" },
+                  { label: "Цикли", value: `${bmsData.cycles}`, color: "text-purple-300" },
+                ].map((s) => (
+                  <div key={s.label} className="bg-gray-900 border border-gray-800 rounded-xl p-3 text-center">
+                    <p className="text-xs text-gray-500 mb-1">{s.label}</p>
+                    <p className={`text-xl font-bold font-mono ${s.color}`}>{s.value}</p>
                   </div>
                 ))}
               </div>
-            </div>
-          </div>
 
-          {/* Cell voltages */}
-          <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
-            <div className="flex items-center justify-between mb-3">
-              <h3 className="text-sm font-semibold text-gray-300">
-                Напруга клітинок ({bmsData.cellCount} шт)
-              </h3>
-              <div className="flex gap-3 text-xs">
-                <span className="text-red-400">Мін: {Math.min(...bmsData.cellVoltages).toFixed(3)} В</span>
-                <span className="text-green-400">Макс: {Math.max(...bmsData.cellVoltages).toFixed(3)} В</span>
-                <span className="text-yellow-400">
-                  Δ {((Math.max(...bmsData.cellVoltages) - Math.min(...bmsData.cellVoltages)) * 1000).toFixed(0)} мВ
-                </span>
+              {/* Temperature & MOS */}
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {bmsData.temperature.length > 0 && (
+                  <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                    <h3 className="text-sm font-semibold text-gray-300 mb-3">Температура</h3>
+                    <div className="flex gap-3">
+                      {bmsData.temperature.map((t, i) => (
+                        <div key={i} className="flex-1 bg-gray-800/60 rounded-lg p-2 text-center">
+                          <p className="text-xs text-gray-500">Датчик {i + 1}</p>
+                          <p className={`text-lg font-bold font-mono ${t > 45 ? "text-red-400" : "text-yellow-300"}`}>
+                            {t.toFixed(1)}°C
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  </div>
+                )}
+                <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                  <h3 className="text-sm font-semibold text-gray-300 mb-3">Стан MOS / Балансування</h3>
+                  <div className="flex flex-col gap-2">
+                    {[
+                      { label: "Зарядний MOS", value: bmsData.chargeMos },
+                      { label: "Розрядний MOS", value: bmsData.dischargeMos },
+                      { label: "Балансування", value: bmsData.balancing },
+                    ].map((item) => (
+                      <div key={item.label} className="flex items-center justify-between">
+                        <span className="text-sm text-gray-400">{item.label}</span>
+                        <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${
+                          item.value
+                            ? "bg-green-500/20 text-green-400 border-green-500/30"
+                            : "bg-red-500/20 text-red-400 border-red-500/30"
+                        }`}>
+                          {item.value ? "Увімк." : "Вимк."}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                </div>
               </div>
+
+              {/* Cell voltages */}
+              {bmsData.cellVoltages.length > 0 && (
+                <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                  <div className="flex items-center justify-between mb-3">
+                    <h3 className="text-sm font-semibold text-gray-300">
+                      Напруга клітинок ({bmsData.cellCount} шт)
+                    </h3>
+                    <div className="flex gap-3 text-xs">
+                      <span className="text-red-400">Мін: {Math.min(...bmsData.cellVoltages).toFixed(3)} В</span>
+                      <span className="text-green-400">Макс: {Math.max(...bmsData.cellVoltages).toFixed(3)} В</span>
+                      <span className="text-yellow-400">
+                        Δ {((Math.max(...bmsData.cellVoltages) - Math.min(...bmsData.cellVoltages)) * 1000).toFixed(0)} мВ
+                      </span>
+                    </div>
+                  </div>
+                  <CellGrid cells={bmsData.cellVoltages} />
+                </div>
+              )}
+            </>
+          )}
+
+          {/* Raw HEX debug panel */}
+          {showRaw && (
+            <div className="bg-gray-900 border border-purple-500/30 rounded-xl p-4">
+              <div className="flex items-center justify-between mb-3">
+                <h3 className="text-sm font-semibold text-purple-300">RAW HEX (останні 20 пакетів)</h3>
+                <button
+                  onClick={() => { rawFramesRef.current = []; setRawFrames([]); }}
+                  className="text-xs text-gray-500 hover:text-gray-300"
+                >
+                  Очистити
+                </button>
+              </div>
+              {rawFrames.length === 0 ? (
+                <p className="text-xs text-gray-600">Немає даних. Натисніть «Запит».</p>
+              ) : (
+                <div className="flex flex-col gap-1 max-h-48 overflow-y-auto">
+                  {rawFrames.map((f, i) => (
+                    <p key={i} className="text-xs font-mono text-purple-200 bg-gray-800/60 rounded px-2 py-1 break-all">
+                      {f}
+                    </p>
+                  ))}
+                </div>
+              )}
             </div>
-            <CellGrid cells={bmsData.cellVoltages} />
-          </div>
+          )}
         </div>
       )}
     </div>
