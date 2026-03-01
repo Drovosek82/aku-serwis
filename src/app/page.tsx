@@ -174,12 +174,24 @@ function BridgeCard({ bridge, now }: { bridge: BridgeData; now: number }) {
 }
 
 export default function DashboardPage() {
-  const [bridges, setBridges] = useState<BridgeData[]>(INITIAL_BRIDGES);
+  const [bridges, setBridges] = useState<BridgeData[]>([]);
   const [serverUrl, setServerUrl] = useState("http://192.168.1.100:8080");
   const [autoRefresh, setAutoRefresh] = useState(true);
   const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
   const [isLoading, setIsLoading] = useState(false);
-  const [now, setNow] = useState(() => Date.now());
+  const [now, setNow] = useState<number>(0);
+  const [mounted, setMounted] = useState(false);
+
+  // Initialize on client only to avoid hydration mismatch
+  useEffect(() => {
+    // Use setTimeout to avoid synchronous setState in effect
+    const timer = setTimeout(() => {
+      setMounted(true);
+      setBridges(INITIAL_BRIDGES);
+      setNow(Date.now());
+    }, 0);
+    return () => clearTimeout(timer);
+  }, []);
 
   const refresh = useCallback(() => {
     setIsLoading(true);
@@ -297,7 +309,7 @@ export default function DashboardPage() {
 
       {/* Bridge cards */}
       <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-        {bridges.map((bridge) => (
+        {now && bridges.map((bridge) => (
           <BridgeCard key={bridge.id} bridge={bridge} now={now} />
         ))}
       </div>
