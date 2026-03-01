@@ -40,6 +40,9 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 - [x] Fixed MOSFET status display: bit=1 means MOSFET enabled, bit=0 means disabled (inverted logic)
 - [x] Added debug logging for EEPROM read commands to diagnose reading issues
 - [x] Fixed JBD MOSFET control using register 0xE1 Disable Mask with Factory Mode entry/exit
+- [x] Added MOSFET status debug logging in parseJBD (logs byte value and decoded status)
+- [x] Added useEffect to track MOSFET state changes in UI with change indicators
+- [x] Increased delays in sendMosControl for better BMS response handling (800ms + 300ms before refresh)
 
 ## Current Structure
 
