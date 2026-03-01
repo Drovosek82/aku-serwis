@@ -906,21 +906,29 @@ export default function BlePage() {
     setTimeout(() => setMosCmd(null), 2000);
   }, [writeCmd]);
 
-  // ─── EEPROM Read/Write (JBD only) ─────────────────────────────────────────
-  // New protocol per agent instructions:
-  // EEPROM read request:  DD A5 [Addr] 00 [CH] [CL] 77
-  // EEPROM read response: DD [Addr] 00 [Length] [D1] [D2] [CH] [CL] 77
-  // EEPROM write request: DD 5A [Addr] 02 [D1] [D2] [CH] [CL] 77
-  // Unlock (Factory Mode): DD 5A 00 02 56 78 FF 30 77
-  // Commit (Save & Exit):  DD 5A 01 02 28 28 FF AD 77
-  // Note: Some EEPROM addresses require Factory Mode to be active first
+  // JBD EEPROM Unlock/Read/Write Protocol per agent instructions:
+  // Step A: Unlock (required before reading some addresses 0x10-0xAA)
+  //   Unlock: DD 5A 00 02 56 78 FF 30 77
+  // Step A continued: Read command format
+  //   Read: DD A5 [Addr] 00 FF F0 77
+  //   Response: DD [Addr] 00 [Length] [D1] [D2] [CH] [CL] 77
+  // Step C: Write (Commit Cycle)
+  //   Enter Factory Mode: DD 5A 00 02 56 78 FF 30 77
+  //   Send New Data: DD 5A [Addr] 02 [D1] [D2] [CH] [CL] 77
+  //   Exit & Save (Commit): DD 5A 01 02 28 28 FF AD 77
   const readEepromParam = useCallback(async (addr: number): Promise<EepromValue | null> => {
     if (!writeCharRef.current) return null;
-    // Build read command: DD A5 [Addr] 00 [CH] [CL] 77
-    // checksum = 0x10000 - (A5 + Addr + 00)
-    const payload = new Uint8Array([0xa5, addr, 0x00]);
+    
+    // Step A: Send Unlock command first (required for addresses 0x10-0xAA)
+    const unlockCmd = new Uint8Array([0xdd, 0x5a, 0x00, 0x02, 0x56, 0x78, 0xff, 0x30, 0x77]);
+    await writeCmd(unlockCmd);
+    await new Promise(r => setTimeout(r, 200)); // Wait for BMS to process unlock
+    
+    // Build read command: DD A5 [Addr] 00 FF F0 77
+    // checksum = 0x10000 - (A5 + Addr + 00 + FF + F0)
+    const payload = new Uint8Array([0xa5, addr, 0x00, 0xff, 0xf0]);
     const chk = jbdChecksum(payload);
-    const frame = new Uint8Array([0xdd, 0xa5, addr, 0x00, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
+    const frame = new Uint8Array([0xdd, 0xa5, addr, 0x00, 0xff, 0xf0, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
     
     // Clear any pending response buffer before sending new request
     frameBufferRef.current = new Uint8Array(0);
@@ -959,6 +967,13 @@ export default function BlePage() {
 
   const writeEepromParam = useCallback(async (addr: number, rawVal: number) => {
     if (!writeCharRef.current) return;
+    
+    // Step C: Enter Factory Mode
+    const enterFactory = new Uint8Array([0xdd, 0x5a, 0x00, 0x02, 0x56, 0x78, 0xff, 0x30, 0x77]);
+    await writeCmd(enterFactory);
+    await new Promise(r => setTimeout(r, 200));
+    
+    // Step C: Send new data
     const valH = (rawVal >> 8) & 0xff;
     const valL = rawVal & 0xff;
     // Build write command: DD 5A [Addr] 02 [D1] [D2] [CH] [CL] 77
@@ -968,6 +983,12 @@ export default function BlePage() {
     const frame = new Uint8Array([0xdd, 0x5a, addr, 0x02, valH, valL, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
     await writeCmd(frame);
     await new Promise(r => setTimeout(r, 300));
+    
+    // Step C: Exit & Save (Commit)
+    const saveCmd = new Uint8Array([0xdd, 0x5a, 0x01, 0x02, 0x28, 0x28, 0xff, 0xad, 0x77]);
+    await writeCmd(saveCmd);
+    await new Promise(r => setTimeout(r, 200));
+    
     // Re-read to confirm
     const updated = await readEepromParam(addr);
     if (updated) {
