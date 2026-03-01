@@ -23,6 +23,10 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 - [x] Raw HEX debug panel added (toggle with HEX button) for unknown BMS debugging
 - [x] Added @types/web-bluetooth dev dependency for TypeScript support
 - [x] Added JBD BMS (Jiabaida/Smart BMS) protocol support — service 0xFF00, commands DD A5 03 (basic info) + DD A5 04 (cell voltages), full parser for voltage/current/SOC/cells/temps/MOS/cycles
+- [x] JBD 0x05 command support — hardware/software version and device name parsing
+- [x] JBD MOS control — ON/OFF buttons for charge and discharge MOSFET (commands 0xE1/0xE2)
+- [x] JBD EEPROM read/write panel — 17 protection parameters, read via 0xE1, write via 0xE2
+- [x] Auto-read interval changed from 3s to 2s for more responsive data display
 
 ## Current Structure
 
