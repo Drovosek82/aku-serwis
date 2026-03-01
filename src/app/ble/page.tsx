@@ -261,15 +261,51 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       chargeMos = (fetByte & 0x02) !== 0;
       
       // Cell count (byte 21 in DATA = byte 25 in packet): 0x0A = 10S
-      // NTC count (byte 22 in DATA = byte 26 in packet): 0x02 = 2 temperature sensors
+      // NTC count - Some JBD BMS don't report this in 0x03, check len for temps
       const numCells = data.getUint8(21);
-      const numTemps = data.getUint8(22);
       
-      // Temperature 1 (bytes 23-24 in DATA = bytes 27-28 in packet): (value - 2731) / 10
-      // Temperature 2 (bytes 25-26 in DATA = bytes 29-30 in packet)
-      for (let t = 0; t < numTemps && t * 2 < len - 23; t++) {
-        const rawTemp = data.getUint16(23 + t * 2, false);
-        temps.push(parseFloat(((rawTemp - 2731) / 10).toFixed(1)));
+      // Temperature - JBD may put temp count at different position or not at all
+      // Check for temperatures after the main data section
+      // Common positions: byte 22 (index 18) or derived from packet length
+      let numTemps = data.getUint8(22);
+      
+      // If NTC count is 0 but we have more data, try to detect temps
+      if (numTemps === 0 && len > 26) {
+        // Try reading temp from position 23 (index 19) or check if temps exist
+        // Some JBD have temp count at index 23 or embedded in the response
+        const potentialTempCount = data.getUint8(23);
+        if (potentialTempCount > 0 && potentialTempCount <= 8) {
+          numTemps = potentialTempCount;
+        }
+      }
+      
+      // Temperature readings start at different positions depending on BMS model
+      // Try position 24 (index 20) for first temp if not found earlier
+      let tempStartIdx = 24;
+      if (numTemps === 0) {
+        // Check if there's data that looks like temperatures
+        // Temps are typically 2 bytes each, in 0x0X format or similar
+        for (let ti = 20; ti < len - 1; ti++) {
+          const rawTemp = data.getUint16(ti, false);
+          // Valid temp range: 0x0XXX (2731 offset -> -50°C to 100°C in reasonable range)
+          if (rawTemp > 2000 && rawTemp < 4000) {
+            tempStartIdx = ti;
+            numTemps = Math.min(4, Math.floor((len - ti) / 2));
+            break;
+          }
+        }
+      }
+      
+      // Temperature 1 (bytes at tempStartIdx): (value - 2731) / 10
+      // Temperature 2 (bytes at tempStartIdx + 2)
+      for (let t = 0; t < numTemps && t * 2 + tempStartIdx < len; t++) {
+        const rawTemp = data.getUint16(tempStartIdx + t * 2, false);
+        if (rawTemp > 0) {
+          const tempC = (rawTemp - 2731) / 10;
+          if (tempC > -50 && tempC < 100) {
+            temps.push(parseFloat(tempC.toFixed(1)));
+          }
+        }
       }
       
       void protection; // suppress unused warning
