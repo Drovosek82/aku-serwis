@@ -2,6 +2,9 @@
 
 import { useState, useCallback, useRef, useEffect } from "react";
 
+// JBD Protocol Library
+import { parseMosfetStatus, createReadRequest, createMosfetControl, JBD_COMMANDS } from "@/lib/jbd";
+
 // ─── BMS Protocol Definitions ────────────────────────────────────────────────
 
 const BMS_PROFILES = {
@@ -345,34 +348,12 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       found = true;
     } else if (cmd === 0xe1 && len >= 2) {
       // MOSFET status read via E1 command
-      // Response format: DD E1 00 [VAL_L] [VAL_H] [CHKSUM] 77
-      // Or: DD E1 [STATUS] [00] [00] [CHKSUM] 77 (for simple status)
-      const fetVal = data.getUint16(0, false);
-      
-      // For JBD: val 0x0000 = both MOSFETs OFF, 0x0001 = discharge ON, 0x0002 = charge ON, 0x0003 = both ON
-      // Or check individual bits: bit0=discharge, bit1=charge (1=disabled)
-      // If using disable mask: 0 = enabled, 1 = disabled
-      // The value 0x0000 means both enabled (no bits set = not disabled)
-      // But based on user's data showing 0x00, it appears to be the opposite interpretation
-      
-      // Check if this is the simple status byte format (first data byte)
-      if (len >= 1) {
-        const fetByte = data.getUint8(0);
-        if (fetByte <= 3) {
-          // Standard JBD MOSFET status: bit0=discharge, bit1=charge (0=enabled, 1=disabled)
-          // But user's data shows 0x00 = both OFF, so we need to interpret correctly
-          // Actually from user's data: E1 response has 00 = both MOSFETs OFF (not disabled, but OFF/disabled)
-          // So: 0x00 = both OFF, 0x01 = discharge ON, 0x02 = charge ON, 0x03 = both ON
-          dischargeMos = (fetByte & 0x01) !== 0;
-          chargeMos = (fetByte & 0x02) !== 0;
-        } else if (fetVal <= 0xFFFF) {
-          // Extended format: bit0=discharge disable, bit1=charge disable
-          // 0x0000 = both enabled, 0x0001 = discharge disabled, 0x0002 = charge disabled
-          // Invert for display: bit set = disabled = false
-          chargeMos = (fetVal & 0x02) === 0;
-          dischargeMos = (fetVal & 0x01) === 0;
-        }
-      }
+      // Response format: DD E1 00 [DATA...] [CHKSUM] 77
+      // Use the JBD library parser for consistent handling
+      const fetData = new Uint8Array(buf.buffer, buf.byteOffset + i + 4, len);
+      const mosStatus = parseMosfetStatus(fetData);
+      chargeMos = mosStatus.chargeEnabled;
+      dischargeMos = mosStatus.dischargeEnabled;
       found = true;
     }
 
