@@ -225,10 +225,10 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       const protection = data.getUint16(16, false);
       // byte 18: version
       soc = buf[i + 4 + 19];                               // SOC %
-      // bytes 20-21: MOSFET status - NOTE: order is swapped!
-      // Byte 20 = Discharge MOSFET (0x55 = ON), Byte 21 = Charge MOSFET (0x01 = ON)
-      dischargeMos = buf[i + 4 + 20] === 0x55;
-      chargeMos = buf[i + 4 + 21] === 0x01;
+      // byte 20: MOSFET status - bit 0 = Discharge, bit 1 = Charge
+      const fetByte = buf[i + 4 + 20];
+      dischargeMos = (fetByte & 0x01) !== 0;                 // bit 0: Discharge enabled
+      chargeMos = (fetByte & 0x02) !== 0;                    // bit 1: Charge enabled
       // byte 21: cell count
       const numTemps = buf[i + 4 + 22];
       for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
