@@ -222,8 +222,8 @@ export default function DashboardPage() {
   }, [autoRefresh, refresh]);
 
   const online = bridges.filter((b) => b.status !== "offline").length;
-  const avgSoc = Math.round(bridges.reduce((s, b) => s + b.soc, 0) / bridges.length);
-  const totalCurrent = parseFloat(bridges.reduce((s, b) => s + b.current, 0).toFixed(2));
+  const avgSoc = bridges.length > 0 ? Math.round(bridges.reduce((s, b) => s + b.soc, 0) / bridges.length) : 0;
+  const totalCurrent = bridges.length > 0 ? parseFloat(bridges.reduce((s, b) => s + b.current, 0).toFixed(2)) : 0;
   const warnings = bridges.filter((b) => b.status === "warning").length;
 
   return (
