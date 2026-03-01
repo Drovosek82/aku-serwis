@@ -574,7 +574,10 @@ export default function BlePage() {
     // DEBUG: Log chunk info for troubleshooting index issues
     console.log('[BLE] Chunk received:', chunk.length, 'bytes:', hexStr.substring(0, 60));
     console.log('[BLE] Frame buffer before:', frameBufferRef.current.length, 'bytes');
-    rawFramesRef.current = [hexStr, ...rawFramesRef.current].slice(0, 20);
+    
+    // Store accumulated buffer in rawFrames for debugging (not individual chunks)
+    const accumulatedHex = toHex(frameBufferRef.current);
+    rawFramesRef.current = [accumulatedHex, ...rawFramesRef.current].slice(0, 20);
     setRawFrames([...rawFramesRef.current]);
 
     // Check for EEPROM response first - don't clear buffer if incomplete
