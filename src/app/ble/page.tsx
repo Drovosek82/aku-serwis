@@ -743,10 +743,9 @@ export default function BlePage() {
   }, [writeCmd]);
 
   // ─── MOS Control (JBD only) ───────────────────────────────────────────────
-  // JBD MOS control uses EEPROM write command format but different registers:
-  // Charge MOS: addr 0x0001, Discharge MOS: addr 0x0002
-  // Value: 0x0001 = ON, 0x0000 = OFF
-  // Format: DD 5A E2 04 [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHK_H] [CHK_L] 77
+  // JBD MOS control: DD 5A [CMD] [LEN] [VAL] [CHKSUM] 77
+  // Charge MOS: CMD = 0xE1, VAL = 0x01 (on) / 0x00 (off)
+  // Discharge MOS: CMD = 0xE2, VAL = 0x01 (on) / 0x00 (off)
   const sendMosControl = useCallback(async (type: "charge" | "discharge", enable: boolean) => {
     if (bmsTypeRef.current !== "JBD") {
       setError("Керування MOS підтримується лише для JBD BMS");
@@ -754,19 +753,15 @@ export default function BlePage() {
     }
     setMosCmd(`${type}-${enable ? "on" : "off"}`);
     
-    // MOSFET addresses: 0x0001 = charge MOS, 0x0002 = discharge MOS
-    const addr = type === "charge" ? 0x0001 : 0x0002;
-    const value = enable ? 0x0001 : 0x0000;
-    const addrH = (addr >> 8) & 0xff;
-    const addrL = addr & 0xff;
-    const valH = (value >> 8) & 0xff;
-    const valL = value & 0xff;
-    
-    // Build: DD 5A E2 04 ADDR_H ADDR_L VAL_H VAL_L CHK_H CHK_L 77
-    const frame = buildJbdWriteCmd(0xe2, new Uint8Array([addrH, addrL, valH, valL]));
+    // Build write command: DD 5A [CMD] [LEN] [VAL] [CHKSUM_H] [CHKSUM_L] 77
+    // For MOS control: CMD = 0xE1 (charge) or 0xE2 (discharge), VAL = 0x01/0x00
+    const cmd = type === "charge" ? 0xe1 : 0xe2;
+    const val = enable ? 0x01 : 0x00;
     
     // DEBUG: Log MOSFET command details
-    console.log(`[MOSFET] ${type} ${enable ? "ON" : "OFF"}: addr=0x${addr.toString(16).padStart(4, '0')} value=0x${value.toString(16).padStart(4, '0')}`);
+    console.log(`[MOSFET] ${type} ${enable ? "ON" : "OFF"}: cmd=0x${cmd.toString(16)} value=0x${val.toString(16)}`);
+    
+    const frame = buildJbdWriteCmd(cmd, new Uint8Array([val]));
     
     // DEBUG: Log the actual command being sent
     const frameHex = toHex(frame);
