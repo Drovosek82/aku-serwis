@@ -364,7 +364,11 @@ function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
   // Example: DD 10 00 02 [D1] [D2] [CH] [CL] 77 for register 0x10
   // LOCKED response: DD [Addr] 80 00 ... (status byte = 0x80 indicates locked)
   // Checksum: 0x10000 - sum(bytes from index 0 to end-3)
-  if (buf.length < 9) return null;
+  console.warn('[parseJBDEeprom] Input buffer:', toHex(buf), 'length:', buf.length);
+  if (buf.length < 9) {
+    console.warn('[parseJBDEeprom] Buffer too short, need at least 9 bytes');
+    return null;
+  }
   
   let i = 0;
   while (i < buf.length - 4) {
@@ -373,15 +377,18 @@ function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
     const addr = buf[i + 1];
     const status = buf[i + 2];
     const len = buf[i + 3];
+    console.warn('[parseJBDEeprom] Found DD at', i, 'addr:', addr.toString(16), 'status:', status.toString(16), 'len:', len);
     
     // Check for LOCKED state - status 0x80 means EEPROM is locked
     if (status === 0x80) {
+      console.warn('[parseJBDEeprom] EEPROM is LOCKED for addr:', addr.toString(16));
       return { addr, raw: 0, display: "--", error: "LOCKED" };
     }
     
     if (status !== 0x00) { i++; continue; }
     // Check if we have complete frame: DD ADDR 00 LEN DATA[len] CHK1 CHK2 77
     if (i + 4 + len + 3 > buf.length) {
+      console.warn('[parseJBDEeprom] Incomplete frame, need', i + 4 + len + 3, 'have', buf.length);
       return null;
     }
     // Check end marker
@@ -392,6 +399,7 @@ function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
     for (let j = i; j <= frameEnd; j++) sum += buf[j];
     const expectedChk = (0x10000 - (sum & 0xffff)) & 0xffff;
     const receivedChk = (buf[i + 4 + len] << 8) | buf[i + 4 + len + 1];
+    console.warn('[parseJBDEeprom] Checksum: expected', expectedChk.toString(16), 'received', receivedChk.toString(16));
     if (expectedChk !== receivedChk) { i++; continue; }
     if (len === 2) {
       const raw = (buf[i + 4] << 8) | buf[i + 5];
@@ -779,16 +787,20 @@ export default function BlePage() {
 
     // Check for EEPROM response first - don't clear buffer if incomplete
     if (eepromResolveRef.current) {
+      console.warn('[EEPROM] Data received, attempting parse:', toHex(frameBufferRef.current));
       const eepromVal = parseJBDEeprom(frameBufferRef.current);
       if (eepromVal) {
+        console.warn('[EEPROM] Parsed successfully:', eepromVal);
         eepromResolveRef.current(eepromVal);
         eepromResolveRef.current = null;
         frameBufferRef.current = new Uint8Array(0);
         return;
       }
+      console.warn('[EEPROM] Parse failed, buffer:', toHex(frameBufferRef.current));
       // If we have data but no complete frame, keep accumulating
       if (frameBufferRef.current.length > 50) {
         // Too much data without complete frame - clear to avoid deadlock
+        console.warn('[EEPROM] Buffer too large, clearing');
         frameBufferRef.current = new Uint8Array(0);
       }
     }
@@ -1004,8 +1016,11 @@ export default function BlePage() {
   const readEepromParam = useCallback(async (addr: number): Promise<EepromValue | null> => {
     if (!writeCharRef.current) return null;
     
+    console.warn('[EEPROM] Starting read for address:', addr.toString(16));
+    
     // Step A: Send Unlock command first (required for addresses 0x10-0xAA)
     const unlockCmd = new Uint8Array([0xdd, 0x5a, 0x00, 0x02, 0x56, 0x78, 0xff, 0x30, 0x77]);
+    console.warn('[EEPROM] Sending unlock:', toHex(unlockCmd));
     await writeCmd(unlockCmd);
     await new Promise(r => setTimeout(r, 200)); // Wait for BMS to process unlock
     
@@ -1014,6 +1029,7 @@ export default function BlePage() {
     const payload = new Uint8Array([0xa5, addr, 0x00, 0xff, 0xf0]);
     const chk = jbdChecksum(payload);
     const frame = new Uint8Array([0xdd, 0xa5, addr, 0x00, 0xff, 0xf0, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
+    console.warn('[EEPROM] Sending read cmd:', toHex(frame), 'checksum:', chk.toString(16));
     
     // Clear any pending response buffer before sending new request
     frameBufferRef.current = new Uint8Array(0);
