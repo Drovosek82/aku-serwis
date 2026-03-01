@@ -298,11 +298,12 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
 function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
   // EEPROM read response (new protocol): DD [Addr] 00 [Length] [D1] [D2] [CH] [CL] 77
   // Example: DD 10 00 02 [D1] [D2] [CH] [CL] 77 for register 0x10
-  // Try to find complete frame - need at least 9 bytes
+  // Checksum: 0x10000 - sum(bytes from index 0 to end-3)
   if (buf.length < 9) return null;
   
   let i = 0;
   while (i < buf.length - 4) {
+    // Check start marker
     if (buf[i] !== 0xdd) { i++; continue; }
     const addr = buf[i + 1];
     const status = buf[i + 2];
@@ -310,10 +311,17 @@ function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
     if (status !== 0x00) { i++; continue; }
     // Check if we have complete frame: DD ADDR 00 LEN DATA[len] CHK1 CHK2 77
     if (i + 4 + len + 3 > buf.length) {
-      // Incomplete frame - return null but don't clear buffer
       return null;
     }
+    // Check end marker
     if (buf[i + 4 + len + 2] !== 0x77) { i++; continue; }
+    // Verify checksum
+    const frameEnd = i + 4 + len + 2; // index of last byte before 77
+    let sum = 0;
+    for (let j = i; j <= frameEnd; j++) sum += buf[j];
+    const expectedChk = (0x10000 - (sum & 0xffff)) & 0xffff;
+    const receivedChk = (buf[i + 4 + len] << 8) | buf[i + 4 + len + 1];
+    if (expectedChk !== receivedChk) { i++; continue; }
     if (len === 2) {
       const raw = (buf[i + 4] << 8) | buf[i + 5];
       return { addr, raw, display: raw.toString() };
