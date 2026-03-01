@@ -46,6 +46,7 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 - [x] Added detailed MOSFET state logging in handleNotification with bmsDataRef to track state updates
 - [x] Added diagnostic log at the start of CMD 3 parsing block in parseJBD to trace why MOSFET logging isn't appearing
 - [x] Added diagnostic log before CMD 3 condition check to see cmd/len values
+- [x] Changed JBD diagnostic logs from console.log to console.warn for better visibility in browser console
 
 ## Current Structure
 
