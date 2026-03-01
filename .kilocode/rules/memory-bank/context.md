@@ -44,6 +44,7 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 - [x] Added useEffect to track MOSFET state changes in UI with change indicators
 - [x] Increased delays in sendMosControl for better BMS response handling (800ms + 300ms before refresh)
 - [x] Added detailed MOSFET state logging in handleNotification with bmsDataRef to track state updates
+- [x] Added diagnostic log at the start of CMD 3 parsing block in parseJBD to trace why MOSFET logging isn't appearing
 
 ## Current Structure
 
