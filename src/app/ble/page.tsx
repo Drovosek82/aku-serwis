@@ -154,6 +154,7 @@ interface EepromValue {
   addr: number;
   raw: number;
   display: string;
+  error?: string; // For locked state
 }
 
 // ─── BMS Parsers ─────────────────────────────────────────────────────────────
@@ -302,6 +303,7 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
 function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
   // EEPROM read response (new protocol): DD [Addr] 00 [Length] [D1] [D2] [CH] [CL] 77
   // Example: DD 10 00 02 [D1] [D2] [CH] [CL] 77 for register 0x10
+  // LOCKED response: DD [Addr] 80 00 ... (status byte = 0x80 indicates locked)
   // Checksum: 0x10000 - sum(bytes from index 0 to end-3)
   if (buf.length < 9) return null;
   
@@ -312,6 +314,12 @@ function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
     const addr = buf[i + 1];
     const status = buf[i + 2];
     const len = buf[i + 3];
+    
+    // Check for LOCKED state - status 0x80 means EEPROM is locked
+    if (status === 0x80) {
+      return { addr, raw: 0, display: "--", error: "LOCKED" };
+    }
+    
     if (status !== 0x00) { i++; continue; }
     // Check if we have complete frame: DD ADDR 00 LEN DATA[len] CHK1 CHK2 77
     if (i + 4 + len + 3 > buf.length) {
@@ -1475,7 +1483,7 @@ export default function BlePage() {
                     className="text-xs px-3 py-1.5 rounded-lg bg-blue-600/70 hover:bg-blue-500/70 text-white disabled:opacity-50 transition-colors"
                     title="Активувати Factory Mode для запису EEPROM"
                   >
-                    🔓 Factory
+                    🔓 Unlock/Edit
                   </button>
                   <button
                     onClick={saveAndExit}
@@ -1483,7 +1491,7 @@ export default function BlePage() {
                     className="text-xs px-3 py-1.5 rounded-lg bg-green-600/70 hover:bg-green-500/70 text-white disabled:opacity-50 transition-colors"
                     title="Зберегти зміни та вийти з Factory Mode"
                   >
-                    💾 Зберегти
+                    💾 Save
                   </button>
                   <button
                     onClick={loadAllEeprom}
@@ -1539,9 +1547,15 @@ export default function BlePage() {
                                 <td className="py-1.5 pr-3 text-gray-300">{param.name}</td>
                                 <td className="py-1.5 pr-3 text-right font-mono">
                                   {val ? (
-                                    <span className="text-green-300">
-                                      {val.raw} <span className="text-gray-500">{param.unit}</span>
-                                    </span>
+                                    val.error === "LOCKED" ? (
+                                      <span className="text-red-400" title="Потрібен Factory Mode для редагування">
+                                        🔒 LOCKED
+                                      </span>
+                                    ) : (
+                                      <span className="text-green-300">
+                                        {val.display}
+                                      </span>
+                                    )
                                   ) : (
                                     <span className="text-gray-600">—</span>
                                   )}
@@ -1612,8 +1626,11 @@ export default function BlePage() {
               <div className="mt-3 p-2 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
                 <p className="text-xs text-yellow-400">
                   ⚠️ Зміна параметрів EEPROM може вплинути на захист батареї. 
-                  Спочатку натисніть <span className="text-blue-300 font-semibold">Factory</span>, потім змінюйте параметри, 
-                  потім натисніть <span className="text-green-300 font-semibold">Зберегти</span>.
+                  Спочатку натисніть <span className="text-blue-300 font-semibold">Unlock/Edit</span>, потім змінюйте параметри, 
+                  потім натисніть <span className="text-green-300 font-semibold">Save</span>.
+                </p>
+                <p className="text-xs text-yellow-400 mt-1">
+                  Якщо бачите 🔒 LOCKED — натисніть <span className="text-blue-300 font-semibold">Unlock/Edit</span> для розблокування.
                 </p>
               </div>
             </div>
