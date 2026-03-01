@@ -360,13 +360,61 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
 }
 
 function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
-  // EEPROM read response (new protocol): DD [Addr] 00 [Length] [D1] [D2] [CH] [CL] 77
+  // JBD EEPROM read response formats:
+  // Format A (with checksum): DD [Addr] 00 [Length] [D1] [D2] [CH] [CL] 77
+  // Format B (no checksum): DD [Addr] 80 00 [D1] [D2] 77
   // Example: DD 10 00 02 [D1] [D2] [CH] [CL] 77 for register 0x10
   // LOCKED response: DD [Addr] 80 00 ... (status byte = 0x80 indicates locked)
   // Checksum: 0x10000 - sum(bytes from index 0 to end-3)
   console.warn('[parseJBDEeprom] Input buffer:', toHex(buf), 'length:', buf.length);
+  
+  // Try to parse Format B first (shorter, no checksum): DD ADDR 80 00 DATA[2] 77
+  // This is the format the user's BMS is returning
+  if (buf.length >= 7) {
+    for (let i = 0; i <= buf.length - 7; i++) {
+      if (buf[i] === 0xdd) {
+        const addr = buf[i + 1];
+        const status = buf[i + 2];
+        const flag = buf[i + 3]; // usually 0x00
+        const dataHi = buf[i + 4];
+        const dataLo = buf[i + 5];
+        const end = buf[i + 6];
+        
+        console.warn('[parseJBDEeprom] Format B check: addr=', addr.toString(16), 'status=', status.toString(16), 'flag=', flag.toString(16), 'data=', (dataHi << 8 | dataLo).toString(16), 'end=', end.toString(16));
+        
+        if (end === 0x77 && flag === 0x00) {
+          // Check if status indicates locked (0x80 with specific data pattern)
+          // Or if status = 0x80 with valid data (like user's response)
+          if (status === 0x80) {
+            const raw = (dataHi << 8) | dataLo;
+            // Check if it's actually locked (typically 0xFFFF or 0x0000 data with 0x80 status)
+            if (raw === 0xffff || raw === 0x0000) {
+              console.warn('[parseJBDEeprom] EEPROM appears LOCKED for addr:', addr.toString(16));
+              return { addr, raw, display: "--", error: "LOCKED" };
+            }
+            // Otherwise, status 0x80 with valid data - this is a successful read!
+            console.warn('[parseJBDEeprom] Format B success: addr=', addr.toString(16), 'raw=', raw.toString(16));
+            // Apply display scaling
+            let display: string;
+            if (addr === 0x10 || addr === 0x11) {
+              display = (raw / 100).toFixed(2) + " Ah";
+            } else if (addr === 0x20 || addr === 0x21) {
+              display = (raw / 100).toFixed(2) + " V";
+            } else if (addr === 0x12 || addr === 0x13 || (addr >= 0x32 && addr <= 0x35)) {
+              display = raw + " mV";
+            } else {
+              display = raw.toString();
+            }
+            return { addr, raw, display };
+          }
+        }
+      }
+    }
+  }
+  
+  // Fallback: Try original Format A (with checksum): DD ADDR 00 LEN DATA[len] CHK CHK 77
   if (buf.length < 9) {
-    console.warn('[parseJBDEeprom] Buffer too short, need at least 9 bytes');
+    console.warn('[parseJBDEeprom] Buffer too short for Format A, need at least 9 bytes');
     return null;
   }
   
