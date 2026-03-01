@@ -16,6 +16,7 @@ const geistMono = Geist_Mono({
 export const metadata: Metadata = {
   title: "BMS Monitor",
   description: "ESP32 Bridge Dashboard & BMS BLE Monitor",
+  // Force redeploy -v2
   viewport: "width=device-width, initial-scale=1, maximum-scale=1",
   other: {
     "Cache-Control": "no-cache, no-store, must-revalidate",
