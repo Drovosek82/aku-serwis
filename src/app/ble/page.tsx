@@ -211,8 +211,8 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
 
     const data = new DataView(buf.buffer, buf.byteOffset + i + 4, len);
 
-    if (cmd === 0x03 && len >= 20) {
-      // Basic info response
+    if (cmd === 0x03 && len >= 23) {
+      // Basic info response - need at least 23 bytes to access all fields including temps
       voltage = data.getUint16(0, false) / 100;           // total voltage in 10mV units
       const rawCurrent = data.getInt16(2, false);
       current = rawCurrent / 100;                          // current in 10mA units, signed
@@ -224,13 +224,13 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       // bytes 14-15: balance status high
       const protection = data.getUint16(16, false);
       // byte 18: version
-      soc = buf[i + 4 + 19];                               // SOC %
+      soc = data.getUint8(19);                             // SOC %
       // byte 20: MOSFET status - bit 0 = Discharge, bit 1 = Charge
-      const fetByte = buf[i + 4 + 20];
-      dischargeMos = (fetByte & 0x01) !== 0;                 // bit 0: Discharge enabled
-      chargeMos = (fetByte & 0x02) !== 0;                    // bit 1: Charge enabled
+      const fetByte = data.getUint8(20);
+      dischargeMos = (fetByte & 0x01) !== 0;               // bit 0: Discharge enabled
+      chargeMos = (fetByte & 0x02) !== 0;                  // bit 1: Charge enabled
       // byte 21: cell count
-      const numTemps = buf[i + 4 + 22];
+      const numTemps = data.getUint8(22);
       for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
         const rawTemp = data.getUint16(23 + t * 2, false);
         temps.push(parseFloat(((rawTemp - 2731) / 10).toFixed(1)));
@@ -276,8 +276,8 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
     ...(cycles !== undefined && { cycles }),
     ...(capacity !== undefined && { capacity }),
     ...(remainingCapacity !== undefined && { remainingCapacity }),
-    ...(chargeMos !== undefined && { chargeMos }),
-    ...(dischargeMos !== undefined && { dischargeMos }),
+    chargeMos: chargeMos ?? false,
+    dischargeMos: dischargeMos ?? false,
     ...(balancing !== undefined && { balancing }),
     ...(temps.length > 0 && { temperature: temps }),
     ...(cells.length > 0 && { cellVoltages: cells, cellCount: cells.length }),
