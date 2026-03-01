@@ -39,6 +39,7 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 - [x] Fixed MOSFET control command: now uses EEPROM write format (0xE2) with addresses 0x0001 (charge) and 0x0002 (discharge)
 - [x] Fixed MOSFET status display: bit=1 means MOSFET enabled, bit=0 means disabled (inverted logic)
 - [x] Added debug logging for EEPROM read commands to diagnose reading issues
+- [x] Fixed JBD MOSFET control using register 0xE1 Disable Mask with Factory Mode entry/exit
 
 ## Current Structure
 
