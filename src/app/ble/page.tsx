@@ -265,56 +265,46 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       
       // MOSFET status (byte 20 in DATA = byte 24 in packet): bit 0=Discharge, bit 1=Charge
       // 0x00=both OFF, 0x01=discharge ON, 0x02=charge ON, 0x03=both ON
-      // NOTE: Some JBD BMS report MOSFET status at byte 25 (index 21) instead
+      // Note: Some JBD models use different bit positions (bit 4=Charge, bit 5=Discharge)
+      // OR use E1 command to read MOSFET status directly
       let fetByte = data.getUint8(20);
       
-      // Check if byte 20 looks like MOSFET status (0-3 range typical) or try alternate position
-      // MOSFET status should be small values (0-3), not large numbers
-      const altFetByte = data.getUint8(21);
-      
-      // If byte 20 is > 10, try byte 25 which is more common in some JBD models
-      if (fetByte > 15 && altFetByte <= 3) {
-        fetByte = altFetByte;
+      // If byte 20 is > 15, it might still be valid MOSFET status (bit4=charge, bit5=discharge)
+      // Check if bits 4-5 are set
+      if (fetByte > 15) {
+        // Check bits 4 and 5 for MOSFET status (some JBD models use this)
+        const chargeBit = (fetByte >> 4) & 0x01;  // bit 4
+        const dischargeBit = (fetByte >> 5) & 0x01;  // bit 5
+        // Convert: bit set = enabled (true), bit clear = disabled (false)
+        chargeMos = chargeBit === 1;
+        dischargeMos = dischargeBit === 1;
+      } else {
+        // Standard JBD: bit 0=discharge, bit 1=charge
+        dischargeMos = (fetByte & 0x01) !== 0;
+        chargeMos = (fetByte & 0x02) !== 0;
       }
-      
-      dischargeMos = (fetByte & 0x01) !== 0;
-      chargeMos = (fetByte & 0x02) !== 0;
       
       // Cell count (byte 21 in DATA = byte 25 in packet): 0x0A = 10S
       // NTC count - Some JBD BMS don't report this in 0x03, check len for temps
       const numCells = data.getUint8(21);
       
-      // Temperature - JBD may put temp count at different position or not at all
-      // Check for temperatures after the main data section
-      // Common positions: byte 22 (index 18) or derived from packet length
+      // Temperature - NTC count is at byte 22 (index 22)
+      // Temperatures start at byte 24 (index 24), 2 bytes each in Kelvin (value - 2731) / 10
       let numTemps = data.getUint8(22);
       
-      // If NTC count is 0 but we have more data, try to detect temps
+      // Default to 2 temps if count is 0 but we have temp-like data
       if (numTemps === 0 && len > 26) {
-        // Try reading temp from position 23 (index 19) or check if temps exist
-        // Some JBD have temp count at index 23 or embedded in the response
         const potentialTempCount = data.getUint8(23);
         if (potentialTempCount > 0 && potentialTempCount <= 8) {
           numTemps = potentialTempCount;
+        } else {
+          // Default to 2 temperature sensors if not specified
+          numTemps = 2;
         }
       }
       
-      // Temperature readings start at different positions depending on BMS model
-      // Try position 24 (index 20) for first temp if not found earlier
-      let tempStartIdx = 24;
-      if (numTemps === 0) {
-        // Check if there's data that looks like temperatures
-        // Temps are typically 2 bytes each, in 0x0X format or similar
-        for (let ti = 20; ti < len - 1; ti++) {
-          const rawTemp = data.getUint16(ti, false);
-          // Valid temp range: 0x0XXX (2731 offset -> -50°C to 100°C in reasonable range)
-          if (rawTemp > 2000 && rawTemp < 4000) {
-            tempStartIdx = ti;
-            numTemps = Math.min(4, Math.floor((len - ti) / 2));
-            break;
-          }
-        }
-      }
+      // Temperature readings: start at index 24 (DATA offset), 2 bytes per temp in Kelvin
+      const tempStartIdx = 24;
       
       // Temperature 1 (bytes at tempStartIdx): (value - 2731) / 10
       // Temperature 2 (bytes at tempStartIdx + 2)
@@ -350,6 +340,37 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
         if (len > 4) {
           const nameBytes = buf.slice(i + 8, i + 4 + len);
           deviceName = new TextDecoder("utf-8", { fatal: false }).decode(nameBytes).replace(/\0/g, "").trim();
+        }
+      }
+      found = true;
+    } else if (cmd === 0xe1 && len >= 2) {
+      // MOSFET status read via E1 command
+      // Response format: DD E1 00 [VAL_L] [VAL_H] [CHKSUM] 77
+      // Or: DD E1 [STATUS] [00] [00] [CHKSUM] 77 (for simple status)
+      const fetVal = data.getUint16(0, false);
+      
+      // For JBD: val 0x0000 = both MOSFETs OFF, 0x0001 = discharge ON, 0x0002 = charge ON, 0x0003 = both ON
+      // Or check individual bits: bit0=discharge, bit1=charge (1=disabled)
+      // If using disable mask: 0 = enabled, 1 = disabled
+      // The value 0x0000 means both enabled (no bits set = not disabled)
+      // But based on user's data showing 0x00, it appears to be the opposite interpretation
+      
+      // Check if this is the simple status byte format (first data byte)
+      if (len >= 1) {
+        const fetByte = data.getUint8(0);
+        if (fetByte <= 3) {
+          // Standard JBD MOSFET status: bit0=discharge, bit1=charge (0=enabled, 1=disabled)
+          // But user's data shows 0x00 = both OFF, so we need to interpret correctly
+          // Actually from user's data: E1 response has 00 = both MOSFETs OFF (not disabled, but OFF/disabled)
+          // So: 0x00 = both OFF, 0x01 = discharge ON, 0x02 = charge ON, 0x03 = both ON
+          dischargeMos = (fetByte & 0x01) !== 0;
+          chargeMos = (fetByte & 0x02) !== 0;
+        } else if (fetVal <= 0xFFFF) {
+          // Extended format: bit0=discharge disable, bit1=charge disable
+          // 0x0000 = both enabled, 0x0001 = discharge disabled, 0x0002 = charge disabled
+          // Invert for display: bit set = disabled = false
+          chargeMos = (fetVal & 0x02) === 0;
+          dischargeMos = (fetVal & 0x01) === 0;
         }
       }
       found = true;
@@ -956,11 +977,15 @@ export default function BlePage() {
 
     if (bmsType === "JBD") {
       // JBD: send basic info request, then cell voltages request, then hw version
+      // Also request MOSFET status via E1 command
       await writeCmd(new Uint8Array([0xdd, 0xa5, 0x03, 0x00, 0xff, 0xfd, 0x77]));
       await new Promise(r => setTimeout(r, 200));
       await writeCmd(new Uint8Array([0xdd, 0xa5, 0x04, 0x00, 0xff, 0xfc, 0x77]));
       await new Promise(r => setTimeout(r, 200));
       await writeCmd(new Uint8Array([0xdd, 0xa5, 0x05, 0x00, 0xff, 0xfb, 0x77]));
+      await new Promise(r => setTimeout(r, 200));
+      // Also request MOSFET status separately - this gives more reliable status than 0x03
+      await writeCmd(new Uint8Array([0xdd, 0xa5, 0xe1, 0x00, 0xff, 0xfc, 0x77]));
     } else {
       await writeCmd(new Uint8Array(profile.activationCmd));
     }
