@@ -182,8 +182,9 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       soc = buf[i + 4 + 19];                               // SOC %
       const mosBits = buf[i + 4 + 20];
       // Bit0=Discharge (1=Blocked), Bit1=Charge (1=Blocked)
-      chargeMos = (mosBits & 0x02) !== 0;
-      dischargeMos = (mosBits & 0x01) !== 0;
+      // When bit=0 → MOSFET enabled, when bit=1 → MOSFET disabled
+      chargeMos = (mosBits & 0x02) === 0;
+      dischargeMos = (mosBits & 0x01) === 0;
       // byte 21: cell count
       const numTemps = buf[i + 4 + 22];
       for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
@@ -390,8 +391,9 @@ function parseDALY(buf: Uint8Array): Partial<BmsData> | null {
       balancing = data.getUint16(0, false) !== 0 || data.getUint16(2, false) !== 0;
     } else if (cmd === 0x98 && len >= 8) {
       // Bit0=Discharge (1=Blocked), Bit1=Charge (1=Blocked)
-      chargeMos = (buf[i + 4] & 0x02) !== 0;
-      dischargeMos = (buf[i + 4] & 0x01) !== 0;
+      // When bit=0 → MOSFET enabled, when bit=1 → MOSFET disabled
+      chargeMos = (buf[i + 4] & 0x02) === 0;
+      dischargeMos = (buf[i + 4] & 0x01) === 0;
       cycles = data.getUint16(1, false);
     }
   }
