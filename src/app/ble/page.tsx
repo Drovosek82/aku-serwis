@@ -231,6 +231,8 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       // When bit=1 → MOSFET enabled, when bit=0 → MOSFET disabled
       chargeMos = (mosBits & 0x02) !== 0;
       dischargeMos = (mosBits & 0x01) !== 0;
+      // DEBUG: Log MOSFET status
+      console.log(`[JBD] MOSFET byte: 0x${mosBits.toString(16).padStart(2, '0')} (bits: ${mosBits.toString(2).padStart(8, '0')}) → Charge: ${chargeMos ? 'ON' : 'OFF'}, Discharge: ${dischargeMos ? 'ON' : 'OFF'}`);
       // byte 21: cell count
       const numTemps = buf[i + 4 + 22];
       for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
@@ -598,6 +600,21 @@ export default function BlePage() {
     return () => clearTimeout(id);
   }, []);
 
+  // Track bmsData changes for debugging MOSFET status updates
+  const prevChargeMos = useRef<boolean | undefined>(undefined);
+  const prevDischargeMos = useRef<boolean | undefined>(undefined);
+  useEffect(() => {
+    if (bmsData) {
+      const chargeChanged = prevChargeMos.current !== bmsData.chargeMos;
+      const dischargeChanged = prevDischargeMos.current !== bmsData.dischargeMos;
+      if (chargeChanged || dischargeChanged) {
+        console.log(`[UI] MOSFET updated → Charge: ${bmsData.chargeMos ? 'ON' : 'OFF'}${chargeChanged ? ' *' : ''}, Discharge: ${bmsData.dischargeMos ? 'ON' : 'OFF'}${dischargeChanged ? ' *' : ''}`);
+      }
+      prevChargeMos.current = bmsData.chargeMos;
+      prevDischargeMos.current = bmsData.dischargeMos;
+    }
+  }, [bmsData]);
+
   // Refs to hold live BLE objects
   const bleDeviceRef = useRef<BluetoothDevice | null>(null);
   const notifyCharRef = useRef<BluetoothRemoteGATTCharacteristic | null>(null);
@@ -820,10 +837,11 @@ export default function BlePage() {
     
     await writeCmd(frame);
     console.log(`[MOSFET] Frame sent successfully`);
-    // Wait for response
-    await new Promise(r => setTimeout(r, 500));
+    // Wait longer for BMS to process and respond
+    await new Promise(r => setTimeout(r, 800));
     frameBufferRef.current = new Uint8Array(0);
-    // Refresh data
+    // Refresh data - wait for BMS to apply changes
+    await new Promise(r => setTimeout(r, 300));
     await writeCmd(new Uint8Array([0xdd, 0xa5, 0x03, 0x00, 0xff, 0xfd, 0x77]));
     console.log(`[MOSFET] Refresh data request sent`);
     
