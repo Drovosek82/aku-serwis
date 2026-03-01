@@ -213,6 +213,7 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
 
     if (cmd === 0x03 && len >= 20) {
       // Basic info response
+      console.log(`[JBD] Parsing CMD 3, len=${len}, i=${i}, buf[i+4+20]=0x${buf[i + 4 + 20]?.toString(16) ?? 'undefined'}`);
       voltage = data.getUint16(0, false) / 100;           // total voltage in 10mV units
       const rawCurrent = data.getInt16(2, false);
       current = rawCurrent / 100;                          // current in 10mA units, signed
