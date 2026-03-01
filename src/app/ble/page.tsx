@@ -211,11 +211,11 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
 
     const data = new DataView(buf.buffer, buf.byteOffset + i + 4, len);
 
-    console.log(`[JBD] Frame detected: cmd=0x${cmd.toString(16)}, len=${len}, status=0x${status.toString(16)}`);
+    console.warn(`[JBD] Frame detected: cmd=0x${cmd.toString(16)}, len=${len}, status=0x${status.toString(16)}`);
 
     if (cmd === 0x03 && len >= 20) {
       // Basic info response
-      console.log(`[JBD] Parsing CMD 3, len=${len}, i=${i}, buf[i+4+20]=0x${buf[i + 4 + 20]?.toString(16) ?? 'undefined'}`);
+      console.warn(`[JBD] Parsing CMD 3, len=${len}, i=${i}, buf[i+4+20]=0x${buf[i + 4 + 20]?.toString(16) ?? 'undefined'}`);
       voltage = data.getUint16(0, false) / 100;           // total voltage in 10mV units
       const rawCurrent = data.getInt16(2, false);
       current = rawCurrent / 100;                          // current in 10mA units, signed
@@ -235,7 +235,7 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       chargeMos = chargeByte === 0x01;
       dischargeMos = dischargeByte === 0x55;
       // DEBUG: Log MOSFET status
-      console.log(`[JBD] MOSFET bytes: charge=0x${chargeByte.toString(16).padStart(2, '0')}, discharge=0x${dischargeByte.toString(16).padStart(2, '0')} → Charge: ${chargeMos ? 'ON' : 'OFF'}, Discharge: ${dischargeMos ? 'ON' : 'OFF'}`);
+      console.warn(`[JBD] MOSFET bytes: charge=0x${chargeByte.toString(16).padStart(2, '0')}, discharge=0x${dischargeByte.toString(16).padStart(2, '0')} → Charge: ${chargeMos ? 'ON' : 'OFF'}, Discharge: ${dischargeMos ? 'ON' : 'OFF'}`);
       // byte 21: cell count
       const numTemps = buf[i + 4 + 22];
       for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
