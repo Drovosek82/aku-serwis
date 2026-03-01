@@ -652,15 +652,23 @@ export default function BlePage() {
 
   const writeCmd = useCallback(async (cmd: Uint8Array) => {
     const writeChar = writeCharRef.current;
-    if (!writeChar) return;
+    if (!writeChar) {
+      console.log('[writeCmd] No write characteristic available');
+      return;
+    }
     // Copy into a plain ArrayBuffer to satisfy Web Bluetooth API type constraints
     const buf: Uint8Array<ArrayBuffer> = new Uint8Array(cmd);
+    console.log('[writeCmd] Sending:', toHex(cmd));
     try {
       await writeChar.writeValueWithoutResponse(buf);
+      console.log('[writeCmd] Sent via writeValueWithoutResponse');
     } catch {
       try {
         await writeChar.writeValue(buf);
-      } catch { /* ignore */ }
+        console.log('[writeCmd] Sent via writeValue');
+      } catch (e) { 
+        console.log('[writeCmd] Error sending:', e); 
+      }
     }
   }, []);
 
@@ -702,15 +710,24 @@ export default function BlePage() {
     const valH = (val >> 8) & 0xff;
     const valL = val & 0xff;
     
+    // DEBUG: Log MOSFET command details
+    console.log(`[MOSFET] ${type} ${enable ? "ON" : "OFF"}: addr=0x${addr.toString(16).padStart(4, '0')}, val=0x${val.toString(16).padStart(4, '0')}`);
+    
     // Build: DD 5A E2 04 ADDR_H ADDR_L VAL_H VAL_L [CHK_H] [CHK_L] 77
     const frame = buildJbdWriteCmd(0xe2, new Uint8Array([addrH, addrL, valH, valL]));
     
+    // DEBUG: Log the actual command being sent
+    const frameHex = toHex(frame);
+    console.log(`[MOSFET] Sending frame: ${frameHex}`);
+    
     await writeCmd(frame);
+    console.log(`[MOSFET] Frame sent successfully`);
     // Wait for response
     await new Promise(r => setTimeout(r, 500));
     frameBufferRef.current = new Uint8Array(0);
     // Refresh data
     await writeCmd(new Uint8Array([0xdd, 0xa5, 0x03, 0x00, 0xff, 0xfd, 0x77]));
+    console.log(`[MOSFET] Refresh data request sent`);
     setTimeout(() => setMosCmd(null), 1500);
   }, [writeCmd]);
 
