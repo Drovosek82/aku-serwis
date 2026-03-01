@@ -5,11 +5,19 @@ import { useState, useCallback, useRef, useEffect } from "react";
 // ─── BMS Protocol Definitions ────────────────────────────────────────────────
 
 const BMS_PROFILES = {
-  JK: {
-    name: "JK BMS",
+  JBD: {
+    name: "JBD BMS",
     serviceUUID: "0000ff00-0000-1000-8000-00805f9b34fb",
     notifyUUID: "0000ff01-0000-1000-8000-00805f9b34fb",
     writeUUID: "0000ff02-0000-1000-8000-00805f9b34fb",
+    // JBD: request basic info (0x03) then cell voltages (0x04)
+    activationCmd: new Uint8Array([0xdd, 0xa5, 0x03, 0x00, 0xff, 0xfd, 0x77]),
+  },
+  JK: {
+    name: "JK BMS",
+    serviceUUID: "0000fee7-0000-1000-8000-00805f9b34fb",
+    notifyUUID: "0000fee8-0000-1000-8000-00805f9b34fb",
+    writeUUID: "0000fee9-0000-1000-8000-00805f9b34fb",
     // JK activation command
     activationCmd: new Uint8Array([0xaa, 0x55, 0x90, 0xeb]),
   },
@@ -53,6 +61,95 @@ interface BmsData {
 }
 
 // ─── BMS Parsers ─────────────────────────────────────────────────────────────
+
+// JBD checksum: 0x10000 - sum of bytes from index 2 to end-3 (excluding start 0xDD, cmd, and end 0x77)
+function jbdChecksum(data: Uint8Array): number {
+  let sum = 0;
+  for (let i = 0; i < data.length; i++) sum += data[i];
+  return (0x10000 - (sum & 0xffff)) & 0xffff;
+}
+
+function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
+  // JBD frame: DD [CMD] [STATUS 00=ok] [LEN] [DATA...] [CHKSUM_H] [CHKSUM_L] 77
+  // CMD 0x03 = basic info, CMD 0x04 = cell voltages
+  let voltage = 0, current = 0, soc = 0, cycles = 0, capacity = 100, remainingCapacity = 0;
+  const cells: number[] = [];
+  const temps: number[] = [];
+  let chargeMos = true, dischargeMos = true, balancing = false;
+  let found = false;
+
+  let i = 0;
+  while (i < buf.length - 4) {
+    if (buf[i] !== 0xdd) { i++; continue; }
+    const cmd = buf[i + 1];
+    const status = buf[i + 2];
+    const len = buf[i + 3];
+    if (status !== 0x00) { i++; continue; } // error response
+    if (i + 4 + len + 3 > buf.length) break; // incomplete frame
+
+    const end = i + 4 + len;
+    if (buf[end + 2] !== 0x77) { i++; continue; } // no end marker
+
+    const data = new DataView(buf.buffer, buf.byteOffset + i + 4, len);
+
+    if (cmd === 0x03 && len >= 20) {
+      // Basic info response
+      voltage = data.getUint16(0, false) / 100;           // total voltage in 10mV units
+      const rawCurrent = data.getInt16(2, false);
+      current = rawCurrent / 100;                          // current in 10mA units, signed
+      remainingCapacity = data.getUint16(4, false) / 100; // remaining capacity in 10mAh
+      capacity = data.getUint16(6, false) / 100;           // nominal capacity in 10mAh
+      cycles = data.getUint16(8, false);
+      // bytes 10-11: manufacture date
+      // bytes 12-13: balance status low
+      // bytes 14-15: balance status high
+      const protection = data.getUint16(16, false);
+      // byte 18: version
+      soc = buf[i + 4 + 19];                               // SOC %
+      const mosBits = buf[i + 4 + 20];
+      chargeMos = (mosBits & 0x01) !== 0;
+      dischargeMos = (mosBits & 0x02) !== 0;
+      // byte 21: cell count
+      const numTemps = buf[i + 4 + 22];
+      for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
+        const rawTemp = data.getUint16(23 + t * 2, false);
+        temps.push(parseFloat(((rawTemp - 2731) / 10).toFixed(1)));
+      }
+      // Check balance bits
+      const balLow = data.getUint16(12, false);
+      const balHigh = data.getUint16(14, false);
+      balancing = (balLow | balHigh) !== 0;
+      void protection; // suppress unused warning
+      found = true;
+    } else if (cmd === 0x04 && len >= 2) {
+      // Cell voltages response: 2 bytes per cell in mV
+      for (let c = 0; c + 1 < len; c += 2) {
+        cells.push(data.getUint16(c, false) / 1000);
+      }
+      found = true;
+    }
+
+    i = end + 3; // skip past end marker 0x77
+  }
+
+  if (!found) return null;
+  return {
+    voltage,
+    current,
+    soc,
+    temperature: temps,
+    cellVoltages: cells,
+    cycles,
+    capacity,
+    remainingCapacity,
+    chargeMos,
+    dischargeMos,
+    balancing,
+    cellCount: cells.length,
+    status: "OK",
+    bmsType: "JBD",
+  };
+}
 
 function parseJK(buf: Uint8Array): Partial<BmsData> | null {
   // JK BMS frame: starts with 0x4E 0x57, length at bytes 2-3
@@ -360,7 +457,11 @@ export default function BlePage() {
     const buf = frameBufferRef.current;
     let parsed: Partial<BmsData> | null = null;
 
-    if (bmsTypeRef.current === "JK" || bmsTypeRef.current === "UNKNOWN") {
+    if (bmsTypeRef.current === "JBD" || bmsTypeRef.current === "UNKNOWN") {
+      parsed = parseJBD(buf);
+      if (parsed) bmsTypeRef.current = "JBD";
+    }
+    if (!parsed && (bmsTypeRef.current === "JK" || bmsTypeRef.current === "UNKNOWN")) {
       parsed = parseJK(buf);
       if (parsed) bmsTypeRef.current = "JK";
     }
@@ -399,22 +500,35 @@ export default function BlePage() {
     }
   }, []);
 
-  const sendActivationCmd = useCallback(async () => {
+  const writeCmd = useCallback(async (cmd: Uint8Array) => {
     const writeChar = writeCharRef.current;
     if (!writeChar) return;
+    // Copy into a plain ArrayBuffer to satisfy Web Bluetooth API type constraints
+    const buf: Uint8Array<ArrayBuffer> = new Uint8Array(cmd);
+    try {
+      await writeChar.writeValueWithoutResponse(buf);
+    } catch {
+      try {
+        await writeChar.writeValue(buf);
+      } catch { /* ignore */ }
+    }
+  }, []);
+
+  const sendActivationCmd = useCallback(async () => {
     const bmsType = bmsTypeRef.current;
     if (bmsType === "UNKNOWN") return;
     const profile = BMS_PROFILES[bmsType as BmsType];
-    if (profile.activationCmd) {
-      try {
-        await writeChar.writeValueWithoutResponse(profile.activationCmd);
-      } catch {
-        try {
-          await writeChar.writeValue(profile.activationCmd);
-        } catch { /* ignore */ }
-      }
+    if (!profile.activationCmd) return;
+
+    if (bmsType === "JBD") {
+      // JBD: send basic info request, then cell voltages request
+      await writeCmd(new Uint8Array([0xdd, 0xa5, 0x03, 0x00, 0xff, 0xfd, 0x77]));
+      await new Promise(r => setTimeout(r, 200));
+      await writeCmd(new Uint8Array([0xdd, 0xa5, 0x04, 0x00, 0xff, 0xfc, 0x77]));
+    } else {
+      await writeCmd(new Uint8Array(profile.activationCmd));
     }
-  }, []);
+  }, [writeCmd]);
 
   const startScan = useCallback(async () => {
     if (!bleSupported) { setError("Web Bluetooth не підтримується. Використовуйте Chrome/Edge на ПК або Android."); return; }
@@ -579,7 +693,7 @@ export default function BlePage() {
               </svg>
             </div>
             <p className="text-gray-300 font-medium">Підключитись до BMS</p>
-            <p className="text-xs text-gray-500 mt-1">Підтримуються: JK BMS, DALY BMS, ANT BMS та інші</p>
+            <p className="text-xs text-gray-500 mt-1">Підтримуються: JBD BMS, JK BMS, DALY BMS, ANT BMS та інші</p>
           </div>
 
           <button
