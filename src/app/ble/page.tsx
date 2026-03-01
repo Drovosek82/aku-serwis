@@ -624,6 +624,12 @@ export default function BlePage() {
   const bmsTypeRef = useRef<BmsType | "UNKNOWN">("UNKNOWN");
   const rawFramesRef = useRef<string[]>([]);
   const eepromResolveRef = useRef<((val: EepromValue | null) => void) | null>(null);
+  const bmsDataRef = useRef<BmsData | null>(null);
+  
+  // Sync bmsDataRef with state
+  useEffect(() => {
+    bmsDataRef.current = bmsData;
+  }, [bmsData]);
 
   // Accumulate incoming BLE notification chunks and try to parse
   const handleNotification = useCallback((event: Event) => {
@@ -690,26 +696,32 @@ export default function BlePage() {
       // DEBUG: Log successful parse details
       const frameCmd = frameBufferRef.current[1] ?? 0;
       console.log('[BLE] Parse success:', bmsTypeRef.current, 'CMD:', frameCmd.toString(16).toUpperCase(), 'Voltage:', parsed.voltage, 'SOC:', parsed.soc);
-      setBmsData(prev => ({
-        voltage: parsed!.voltage ?? prev?.voltage ?? 0,
-        current: parsed!.current ?? prev?.current ?? 0,
-        soc: parsed!.soc ?? prev?.soc ?? 0,
-        temperature: parsed!.temperature ?? prev?.temperature ?? [],
-        cellVoltages: parsed!.cellVoltages ?? prev?.cellVoltages ?? [],
-        cycles: parsed!.cycles ?? prev?.cycles ?? 0,
-        capacity: parsed!.capacity ?? prev?.capacity ?? 100,
-        remainingCapacity: parsed!.remainingCapacity ?? prev?.remainingCapacity ?? 0,
-        status: parsed!.status ?? "OK",
-        balancing: parsed!.balancing ?? prev?.balancing ?? false,
-        chargeMos: parsed!.chargeMos ?? prev?.chargeMos ?? true,
-        dischargeMos: parsed!.dischargeMos ?? prev?.dischargeMos ?? true,
-        cellCount: parsed!.cellCount ?? prev?.cellCount ?? 0,
+      console.log('[BLE] Parsed MOSFET values → chargeMos:', parsed.chargeMos, 'dischargeMos:', parsed.dischargeMos);
+      const prev = bmsDataRef.current;
+      const newChargeMos = parsed.chargeMos ?? prev?.chargeMos ?? true;
+      const newDischargeMos = parsed.dischargeMos ?? prev?.dischargeMos ?? true;
+      console.log('[BLE] State update → prev.chargeMos:', prev?.chargeMos, 'new.chargeMos:', newChargeMos);
+      console.log('[BLE] State update → prev.dischargeMos:', prev?.dischargeMos, 'new.dischargeMos:', newDischargeMos);
+      setBmsData({
+        voltage: parsed.voltage ?? prev?.voltage ?? 0,
+        current: parsed.current ?? prev?.current ?? 0,
+        soc: parsed.soc ?? prev?.soc ?? 0,
+        temperature: parsed.temperature ?? prev?.temperature ?? [],
+        cellVoltages: parsed.cellVoltages ?? prev?.cellVoltages ?? [],
+        cycles: parsed.cycles ?? prev?.cycles ?? 0,
+        capacity: parsed.capacity ?? prev?.capacity ?? 100,
+        remainingCapacity: parsed.remainingCapacity ?? prev?.remainingCapacity ?? 0,
+        status: parsed.status ?? "OK",
+        balancing: parsed.balancing ?? prev?.balancing ?? false,
+        chargeMos: newChargeMos,
+        dischargeMos: newDischargeMos,
+        cellCount: parsed.cellCount ?? prev?.cellCount ?? 0,
         rawFrames: rawFramesRef.current,
         bmsType: bmsTypeRef.current,
-        hwVersion: parsed!.hwVersion ?? prev?.hwVersion,
-        swVersion: parsed!.swVersion ?? prev?.swVersion,
-        deviceName: parsed!.deviceName ?? prev?.deviceName,
-      }));
+        hwVersion: parsed.hwVersion ?? prev?.hwVersion,
+        swVersion: parsed.swVersion ?? prev?.swVersion,
+        deviceName: parsed.deviceName ?? prev?.deviceName,
+      });
       // Clear buffer after successful parse to avoid stale data
       console.log('[BLE] Buffer cleared after parse, frame was complete');
       frameBufferRef.current = new Uint8Array(0);
