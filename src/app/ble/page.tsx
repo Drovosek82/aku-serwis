@@ -670,9 +670,10 @@ export default function BlePage() {
   }, [writeCmd]);
 
   // ─── MOS Control (JBD only) ───────────────────────────────────────────────
-  // JBD MOS control: try multiple formats
-  // Format 1: DD 5A E1 02 [VAL] [CHK_H] [CHK_L] 77 (write)
-  // Format 2: DD A5 E1 04 [ADDR] [LEN] [CHK] 77 (read status)
+  // JBD MOS control via EEPROM write command
+  // Format: DD 5A E2 04 [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHK_H] [CHK_L] 77
+  // For charge MOS: addr 0x0001, discharge MOS: addr 0x0002
+  // Value: 0x0001 = ON, 0x0000 = OFF
   const sendMosControl = useCallback(async (type: "charge" | "discharge", enable: boolean) => {
     if (bmsTypeRef.current !== "JBD") {
       setError("Керування MOS підтримується лише для JBD BMS");
@@ -680,18 +681,16 @@ export default function BlePage() {
     }
     setMosCmd(`${type}-${enable ? "on" : "off"}`);
     
-    // Try direct MOS control command - some JBD firmwares use this format
-    // DD A5 E1 04 [ADDR_H] [ADDR_L] [LEN_H] [LEN_L] [CHK_H] [CHK_L] 77
-    // For charge MOS: addr 0x0001, discharge MOS: addr 0x0002
+    // Use EEPROM write command format (DD 5A E2)
     const addr = type === "charge" ? 0x0001 : 0x0002;
-    const val = enable ? 0x01 : 0x00;
+    const val = enable ? 0x0001 : 0x0000;
     const addrH = (addr >> 8) & 0xff;
     const addrL = addr & 0xff;
+    const valH = (val >> 8) & 0xff;
+    const valL = val & 0xff;
     
-    // Build: DD A5 E1 04 ADDR_H ADDR_L 00 01 [CHK_H] [CHK_L] 77
-    const payload = new Uint8Array([0xe1, 0x04, addrH, addrL, 0x00, 0x01]);
-    const chk = jbdChecksum(payload);
-    const frame = new Uint8Array([0xdd, 0xa5, 0xe1, 0x04, addrH, addrL, 0x00, 0x01, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
+    // Build: DD 5A E2 04 ADDR_H ADDR_L VAL_H VAL_L [CHK_H] [CHK_L] 77
+    const frame = buildJbdWriteCmd(0xe2, new Uint8Array([addrH, addrL, valH, valL]));
     
     await writeCmd(frame);
     // Wait for response
