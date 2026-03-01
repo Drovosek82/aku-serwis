@@ -227,9 +227,10 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       soc = buf[i + 4 + 19];                               // SOC %
       const mosBits = buf[i + 4 + 20];
       // Bit0=Discharge (1=Blocked), Bit1=Charge (1=Blocked)
-      // When bit=0 → MOSFET enabled, when bit=1 → MOSFET disabled
-      chargeMos = (mosBits & 0x02) === 0;
-      dischargeMos = (mosBits & 0x01) === 0;
+      // MOSFET status bits: bit0=discharge, bit1=charge
+      // When bit=1 → MOSFET enabled, when bit=0 → MOSFET disabled
+      chargeMos = (mosBits & 0x02) !== 0;
+      dischargeMos = (mosBits & 0x01) !== 0;
       // byte 21: cell count
       const numTemps = buf[i + 4 + 22];
       for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
@@ -436,9 +437,10 @@ function parseDALY(buf: Uint8Array): Partial<BmsData> | null {
       balancing = data.getUint16(0, false) !== 0 || data.getUint16(2, false) !== 0;
     } else if (cmd === 0x98 && len >= 8) {
       // Bit0=Discharge (1=Blocked), Bit1=Charge (1=Blocked)
-      // When bit=0 → MOSFET enabled, when bit=1 → MOSFET disabled
-      chargeMos = (buf[i + 4] & 0x02) === 0;
-      dischargeMos = (buf[i + 4] & 0x01) === 0;
+      // MOSFET status bits: bit0=discharge, bit1=charge
+      // When bit=1 → MOSFET enabled, when bit=0 → MOSFET disabled
+      chargeMos = (buf[i + 4] & 0x02) !== 0;
+      dischargeMos = (buf[i + 4] & 0x01) !== 0;
       cycles = data.getUint16(1, false);
     }
   }
@@ -741,10 +743,10 @@ export default function BlePage() {
   }, [writeCmd]);
 
   // ─── MOS Control (JBD only) ───────────────────────────────────────────────
-  // JBD MOS control via EEPROM write command
-  // Format: DD A5 E2 04 [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHK_H] [CHK_L] 77
-  // For charge MOS: addr 0x0001, discharge MOS: addr 0x0002
+  // JBD MOS control uses EEPROM write command format but different registers:
+  // Charge MOS: addr 0x0001, Discharge MOS: addr 0x0002
   // Value: 0x0001 = ON, 0x0000 = OFF
+  // Format: DD 5A E2 04 [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHK_H] [CHK_L] 77
   const sendMosControl = useCallback(async (type: "charge" | "discharge", enable: boolean) => {
     if (bmsTypeRef.current !== "JBD") {
       setError("Керування MOS підтримується лише для JBD BMS");
@@ -752,18 +754,19 @@ export default function BlePage() {
     }
     setMosCmd(`${type}-${enable ? "on" : "off"}`);
     
-    // JBD MOSFET control: DD 5A E1 02 [00] [MASK] [CHK_H] [CHK_L] 77
-    // MASK: Bit0=Discharge (1=Disable), Bit1=Charge (1=Disable)
-    // 0x00 = both enabled, 0x01 = disable discharge, 0x02 = disable charge
-    const mask = type === "charge" 
-      ? (enable ? 0x00 : 0x02)  // charge: enable=0x00, disable=0x02 (bit1)
-      : (enable ? 0x00 : 0x01); // discharge: enable=0x00, disable=0x01 (bit0)
+    // MOSFET addresses: 0x0001 = charge MOS, 0x0002 = discharge MOS
+    const addr = type === "charge" ? 0x0001 : 0x0002;
+    const value = enable ? 0x0001 : 0x0000;
+    const addrH = (addr >> 8) & 0xff;
+    const addrL = addr & 0xff;
+    const valH = (value >> 8) & 0xff;
+    const valL = value & 0xff;
     
-    // Build: DD 5A E1 02 00 MASK [CHK_H] [CHK_L] 77
-    const frame = buildJbdWriteCmd(0xe1, new Uint8Array([0x00, mask]));
+    // Build: DD 5A E2 04 ADDR_H ADDR_L VAL_H VAL_L CHK_H CHK_L 77
+    const frame = buildJbdWriteCmd(0xe2, new Uint8Array([addrH, addrL, valH, valL]));
     
     // DEBUG: Log MOSFET command details
-    console.log(`[MOSFET] ${type} ${enable ? "ON" : "OFF"}: mask=0x${mask.toString(16).padStart(2, '0')}`);
+    console.log(`[MOSFET] ${type} ${enable ? "ON" : "OFF"}: addr=0x${addr.toString(16).padStart(4, '0')} value=0x${value.toString(16).padStart(4, '0')}`);
     
     // DEBUG: Log the actual command being sent
     const frameHex = toHex(frame);
@@ -810,8 +813,9 @@ export default function BlePage() {
   }, [writeCmd]);
 
   // ─── EEPROM Read/Write (JBD only) ─────────────────────────────────────────
-  // JBD EEPROM read: DD A5 E1 04 [ADDR_H] [ADDR_L] [LEN_H] [LEN_L] [CHKSUM_H] [CHKSUM_L] 77
+  // JBD EEPROM read: DD A5 E1 04 [ADDR_H] [ADDR_L] 00 02 [CHKSUM_H] [CHKSUM_L] 77
   // JBD EEPROM write: DD 5A E2 04 [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHKSUM_H] [CHKSUM_L] 77
+  // Note: Some EEPROM addresses require Factory Mode to be active first
   const readEepromParam = useCallback(async (addr: number): Promise<EepromValue | null> => {
     if (!writeCharRef.current) return null;
     // Build read command: DD A5 E1 04 [ADDR_H] [ADDR_L] 00 02 [CHKSUM_H] [CHKSUM_L] 77
@@ -822,6 +826,9 @@ export default function BlePage() {
     const chk = jbdChecksum(payload);
     const frame = new Uint8Array([0xdd, 0xa5, 0xe1, 0x04, addrH, addrL, 0x00, 0x02, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
 
+    // DEBUG: Log EEPROM read command
+    console.log(`[EEPROM] Reading addr 0x${addr.toString(16).padStart(4, '0')}: ${toHex(frame)}`);
+    
     return new Promise((resolve) => {
       eepromResolveRef.current = resolve;
       writeCmd(frame);
