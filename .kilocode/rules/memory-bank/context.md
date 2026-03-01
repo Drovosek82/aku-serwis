@@ -14,6 +14,10 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 - [x] ESLint configuration
 - [x] Memory bank documentation
 - [x] Recipe system for common features
+- [x] BMS Monitor app with Dashboard, BLE Scanner, Settings pages
+- [x] ESP32-C3 Super Mini board preset in Settings (LED=GPIO8 active-LOW, RX=20, TX=21)
+- [x] Firmware generator updated to use NimBLE-Arduino (lower RAM usage, C3-compatible)
+- [x] Arduino IDE instructions updated for ESP32C3 Dev Module + USB CDC On Boot
 
 ## Current Structure
 
