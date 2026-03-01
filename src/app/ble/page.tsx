@@ -242,8 +242,17 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       // Production date (bytes 10-11 in DATA = bytes 14-15 in packet): (Year-2000)<<9 | Month<<5 | Day
       // Balance Low 16 (bytes 12-13 in DATA = bytes 16-17 in packet): bitmask for cells 1-16
       // Balance High 16 (bytes 14-15 in DATA = bytes 18-19 in packet): bitmask for cells 17-32
-      const balLow = data.getUint16(12, false);
-      const balHigh = data.getUint16(14, false);
+      // Some JBD models report balance at different positions - check multiple locations
+      let balLow = data.getUint16(12, false);
+      let balHigh = data.getUint16(14, false);
+      
+      // If balance values look like they're not valid (very large numbers), try alternate positions
+      // Balance bitmasks should have reasonable bit patterns
+      if (balLow > 0x7FFF) {
+        balLow = data.getUint16(16, false);
+        balHigh = data.getUint16(18, false);
+      }
+      
       balancing = (balLow | balHigh) !== 0;
       
       // Protection/Errors (bytes 16-17 in DATA = bytes 20-21 in packet)
@@ -256,7 +265,18 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       
       // MOSFET status (byte 20 in DATA = byte 24 in packet): bit 0=Discharge, bit 1=Charge
       // 0x00=both OFF, 0x01=discharge ON, 0x02=charge ON, 0x03=both ON
-      const fetByte = data.getUint8(20);
+      // NOTE: Some JBD BMS report MOSFET status at byte 25 (index 21) instead
+      let fetByte = data.getUint8(20);
+      
+      // Check if byte 20 looks like MOSFET status (0-3 range typical) or try alternate position
+      // MOSFET status should be small values (0-3), not large numbers
+      const altFetByte = data.getUint8(21);
+      
+      // If byte 20 is > 10, try byte 25 which is more common in some JBD models
+      if (fetByte > 15 && altFetByte <= 3) {
+        fetByte = altFetByte;
+      }
+      
       dischargeMos = (fetByte & 0x01) !== 0;
       chargeMos = (fetByte & 0x02) !== 0;
       
@@ -795,21 +815,21 @@ export default function BlePage() {
     history.charge.push(data.chargeMos);
     history.discharge.push(data.dischargeMos);
 
-    // Keep only last 3 values
-    if (history.charge.length > 3) history.charge.shift();
-    if (history.discharge.length > 3) history.discharge.shift();
+    // Keep only last 2 values (reduced from 3 for faster response)
+    if (history.charge.length > 2) history.charge.shift();
+    if (history.discharge.length > 2) history.discharge.shift();
 
     const currentStable = stableMosStatusRef.current;
 
-    // Update stable status only if all 3 values are the same
-    if (history.charge.length === 3) {
+    // Update stable status only if all 2 values are the same
+    if (history.charge.length === 2) {
       const allChargeSame = history.charge.every(v => v === history.charge[0]);
       if (allChargeSame && currentStable.chargeMos !== history.charge[0]) {
         setStableMosStatus(prev => ({ ...prev, chargeMos: history.charge[0] }));
       }
     }
 
-    if (history.discharge.length === 3) {
+    if (history.discharge.length === 2) {
       const allDischargeSame = history.discharge.every(v => v === history.discharge[0]);
       if (allDischargeSame && currentStable.dischargeMos !== history.discharge[0]) {
         setStableMosStatus(prev => ({ ...prev, dischargeMos: history.discharge[0] }));
@@ -855,6 +875,12 @@ export default function BlePage() {
 
     // Try to parse with known protocols
     const buf = frameBufferRef.current;
+    
+    // Debug: Log raw buffer info for troubleshooting
+    if (buf.length > 0) {
+      console.warn('[BLE] Buffer length:', buf.length, 'First bytes:', toHex(buf.slice(0, 8)));
+    }
+    
     let parsed: Partial<BmsData> | null = null;
 
     if (bmsTypeRef.current === "JBD" || bmsTypeRef.current === "UNKNOWN") {
@@ -1066,21 +1092,15 @@ export default function BlePage() {
     
     console.warn('[EEPROM] Starting read for address:', addr.toString(16));
     
-    // Step A: Send Unlock command first (required for addresses 0x10-0xAA)
-    const unlockCmd = new Uint8Array([0xdd, 0x5a, 0x00, 0x02, 0x56, 0x78, 0xff, 0x30, 0x77]);
-    console.warn('[EEPROM] Sending unlock:', toHex(unlockCmd));
-    await writeCmd(unlockCmd);
-    await new Promise(r => setTimeout(r, 200)); // Wait for BMS to process unlock
+    // Clear any pending response buffer before sending new request
+    frameBufferRef.current = new Uint8Array(0);
     
+    // For some addresses, we may need to skip the unlock step - try direct read first
     // Build read command: DD A5 [Addr] 00 FF F0 77
-    // checksum = 0x10000 - (A5 + Addr + 00 + FF + F0)
     const payload = new Uint8Array([0xa5, addr, 0x00, 0xff, 0xf0]);
     const chk = jbdChecksum(payload);
     const frame = new Uint8Array([0xdd, 0xa5, addr, 0x00, 0xff, 0xf0, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
     console.warn('[EEPROM] Sending read cmd:', toHex(frame), 'checksum:', chk.toString(16));
-    
-    // Clear any pending response buffer before sending new request
-    frameBufferRef.current = new Uint8Array(0);
     
     return new Promise((resolve) => {
       eepromResolveRef.current = resolve;
@@ -1088,10 +1108,31 @@ export default function BlePage() {
       // Wait for response with timeout - BMS may take time to read EEPROM
       setTimeout(() => {
         if (eepromResolveRef.current === resolve) {
+          // Try with unlock first if direct read failed
+          console.warn('[EEPROM] Direct read timed out, trying with unlock for addr:', addr.toString(16));
           eepromResolveRef.current = null;
-          resolve(null);
+          
+          // Try with unlock
+          const unlockCmd = new Uint8Array([0xdd, 0x5a, 0x00, 0x02, 0x56, 0x78, 0xff, 0x30, 0x77]);
+          writeCmd(unlockCmd);
+          
+          setTimeout(() => {
+            frameBufferRef.current = new Uint8Array(0);
+            writeCmd(frame);
+            
+            setTimeout(() => {
+              const eepromVal = parseJBDEeprom(frameBufferRef.current);
+              if (eepromVal) {
+                console.warn('[EEPROM] Read with unlock succeeded:', eepromVal);
+                resolve(eepromVal);
+              } else {
+                console.warn('[EEPROM] Read with unlock also failed for addr:', addr.toString(16));
+                resolve(null);
+              }
+            }, 1500);
+          }, 300);
         }
-      }, 3000);
+      }, 2000);
     });
   }, [writeCmd]);
 
@@ -1107,8 +1148,8 @@ export default function BlePage() {
       if (val) {
         values[param.addr] = val;
       }
-      // Longer delay between EEPROM reads - BMS needs time to process
-      await new Promise(r => setTimeout(r, 300));
+      // Shorter delay between EEPROM reads - BMS typically responds faster
+      await new Promise(r => setTimeout(r, 200));
     }
     setEepromValues(values);
     setEepromLoading(false);
