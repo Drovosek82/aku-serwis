@@ -225,9 +225,10 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       const protection = data.getUint16(16, false);
       // byte 18: version
       soc = buf[i + 4 + 19];                               // SOC %
-      // bytes 20-21: MOSFET status (charge/discharge)
-      chargeMos = buf[i + 4 + 20] === 0x01;
-      dischargeMos = buf[i + 4 + 21] === 0x55;
+      // bytes 20-21: MOSFET status - NOTE: order is swapped!
+      // Byte 20 = Discharge MOSFET (0x55 = ON), Byte 21 = Charge MOSFET (0x01 = ON)
+      dischargeMos = buf[i + 4 + 20] === 0x55;
+      chargeMos = buf[i + 4 + 21] === 0x01;
       // byte 21: cell count
       const numTemps = buf[i + 4 + 22];
       for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
@@ -854,16 +855,20 @@ export default function BlePage() {
     const payload = new Uint8Array([0xe1, 0x04, addrH, addrL, 0x00, 0x02]);
     const chk = jbdChecksum(payload);
     const frame = new Uint8Array([0xdd, 0xa5, 0xe1, 0x04, addrH, addrL, 0x00, 0x02, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
+    
+    // Clear any pending response buffer before sending new request
+    frameBufferRef.current = new Uint8Array(0);
+    
     return new Promise((resolve) => {
       eepromResolveRef.current = resolve;
       writeCmd(frame);
-      // Timeout after 2s
+      // Wait for response with timeout - BMS may take time to read EEPROM
       setTimeout(() => {
         if (eepromResolveRef.current === resolve) {
           eepromResolveRef.current = null;
           resolve(null);
         }
-      }, 2000);
+      }, 3000);
     });
   }, [writeCmd]);
 
@@ -879,7 +884,8 @@ export default function BlePage() {
       if (val) {
         values[param.addr] = val;
       }
-      await new Promise(r => setTimeout(r, 150));
+      // Longer delay between EEPROM reads - BMS needs time to process
+      await new Promise(r => setTimeout(r, 300));
     }
     setEepromValues(values);
     setEepromLoading(false);
