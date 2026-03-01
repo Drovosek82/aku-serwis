@@ -111,7 +111,8 @@ function jbdChecksum(data: Uint8Array): number {
 }
 
 // Build JBD write command with checksum
-// Frame: DD A5 [CMD] [LEN] [DATA...] [CHKSUM_H] [CHKSUM_L] 77
+// Frame: DD [CMD] [REG] [LEN] [DATA...] [CHKSUM_H] [CHKSUM_L] 77
+// CMD: 0xA5 for READ, 0x5A for WRITE (MOSFET control uses WRITE = 0x5A)
 function buildJbdWriteCmd(cmd: number, data: Uint8Array): Uint8Array {
   const payload = new Uint8Array(data.length + 2);
   payload[0] = cmd;
@@ -121,7 +122,7 @@ function buildJbdWriteCmd(cmd: number, data: Uint8Array): Uint8Array {
   const chk = jbdChecksum(payload.slice(0, 2 + data.length));
   const frame = new Uint8Array(4 + data.length + 3);
   frame[0] = 0xdd;
-  frame[1] = 0xa5;
+  frame[1] = 0x5a;  // WRITE command for MOSFET control
   frame[2] = cmd;
   frame[3] = data.length;
   frame.set(data, 4);
