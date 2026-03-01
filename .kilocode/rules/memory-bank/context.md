@@ -30,6 +30,9 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 - [x] Fixed JBD MOSFET control command format (using DD A5 E1 04 instead of DD 5A E1)
 - [x] Fixed EEPROM reading to handle fragmented responses from BMS
 - [x] Added copy HEX button to RAW debug panel
+- [x] Fixed JBD MOSFET control to use EEPROM write format (DD 5A E2) instead of read format
+- [x] Fixed RAW HEX panel to show accumulated BLE buffer instead of individual chunks (fixes truncated/offset indices issue)
+- [x] Added diagnostic console logging for BLE chunk debugging
 
 ## Current Structure
 
