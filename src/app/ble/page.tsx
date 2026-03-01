@@ -228,14 +228,14 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       const protection = data.getUint16(16, false);
       // byte 18: version
       soc = buf[i + 4 + 19];                               // SOC %
-      const mosBits = buf[i + 4 + 20];
-      // Bit0=Discharge (1=Blocked), Bit1=Charge (1=Blocked)
-      // MOSFET status bits: bit0=discharge, bit1=charge
-      // When bit=1 → MOSFET enabled, when bit=0 → MOSFET disabled
-      chargeMos = (mosBits & 0x02) !== 0;
-      dischargeMos = (mosBits & 0x01) !== 0;
+      // bytes 20-21: MOSFET status (charge/discharge)
+      // Based on logs: byte 20 = charge (0x00=OFF, 0x01=ON), byte 21 = discharge (0xAA=OFF, 0x55=ON)
+      const chargeByte = buf[i + 4 + 20];
+      const dischargeByte = buf[i + 4 + 21];
+      chargeMos = chargeByte === 0x01;
+      dischargeMos = dischargeByte === 0x55;
       // DEBUG: Log MOSFET status
-      console.log(`[JBD] MOSFET byte: 0x${mosBits.toString(16).padStart(2, '0')} (bits: ${mosBits.toString(2).padStart(8, '0')}) → Charge: ${chargeMos ? 'ON' : 'OFF'}, Discharge: ${dischargeMos ? 'ON' : 'OFF'}`);
+      console.log(`[JBD] MOSFET bytes: charge=0x${chargeByte.toString(16).padStart(2, '0')}, discharge=0x${dischargeByte.toString(16).padStart(2, '0')} → Charge: ${chargeMos ? 'ON' : 'OFF'}, Discharge: ${dischargeMos ? 'ON' : 'OFF'}`);
       // byte 21: cell count
       const numTemps = buf[i + 4 + 22];
       for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
