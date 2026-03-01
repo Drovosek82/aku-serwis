@@ -567,7 +567,13 @@ export default function BlePage() {
     combined.set(chunk, frameBufferRef.current.length);
     frameBufferRef.current = combined;
 
+    // DEBUG: Log accumulated buffer info
+    console.log('[BLE] Frame buffer after:', frameBufferRef.current.length, 'bytes, accumulated');
+
     const hexStr = toHex(chunk);
+    // DEBUG: Log chunk info for troubleshooting index issues
+    console.log('[BLE] Chunk received:', chunk.length, 'bytes:', hexStr.substring(0, 60));
+    console.log('[BLE] Frame buffer before:', frameBufferRef.current.length, 'bytes');
     rawFramesRef.current = [hexStr, ...rawFramesRef.current].slice(0, 20);
     setRawFrames([...rawFramesRef.current]);
 
@@ -609,6 +615,9 @@ export default function BlePage() {
     }
 
     if (parsed) {
+      // DEBUG: Log successful parse details
+      const frameCmd = frameBufferRef.current[1] ?? 0;
+      console.log('[BLE] Parse success:', bmsTypeRef.current, 'CMD:', frameCmd.toString(16).toUpperCase(), 'Voltage:', parsed.voltage, 'SOC:', parsed.soc);
       setBmsData(prev => ({
         voltage: parsed!.voltage ?? prev?.voltage ?? 0,
         current: parsed!.current ?? prev?.current ?? 0,
@@ -630,6 +639,7 @@ export default function BlePage() {
         deviceName: parsed!.deviceName ?? prev?.deviceName,
       }));
       // Clear buffer after successful parse to avoid stale data
+      console.log('[BLE] Buffer cleared after parse, frame was complete');
       frameBufferRef.current = new Uint8Array(0);
     } else if (buf.length > 512) {
       // Buffer too large without a valid frame — clear it
