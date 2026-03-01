@@ -59,8 +59,7 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 - [x] Fixed MOSFET status flickering by adding hysteresis stabilization (3-reading history, status changes only when stable)
 - [x] Removed all console.log/console.warn debug statements from ble/page.tsx
 - [x] Cleaned up unused variables and commented code from ble/page.tsx
-
-## Current Structure
+- [x] Fix JBD BMS: MOSFET status, EEPROM reading, and balancing display
 
 | File/Directory | Purpose | Status |
 |----------------|---------|--------|
