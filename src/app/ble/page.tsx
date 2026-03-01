@@ -228,10 +228,10 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       const protection = data.getUint16(16, false);
       // byte 18: version
       soc = buf[i + 4 + 19];                               // SOC %
-      // bytes 20-21: MOSFET status (charge/discharge)
-      // Try multiple possible interpretations based on different JBD firmware versions
-      const chargeByte = buf[i + 4 + 20];
-      const dischargeByte = buf[i + 4 + 21];
+      // bytes 20-21: MOSFET status (discharge/charge) - SWAPPED based on crosswise control observation
+      // When control was crosswise, display worked correctly - meaning bytes are swapped!
+      const dischargeByte = buf[i + 4 + 20];  // Byte 20 is actually DISCHARGE
+      const chargeByte = buf[i + 4 + 21];     // Byte 21 is actually CHARGE
       
       // DEBUG: Log full frame around MOSFET bytes to understand structure
       const frameSlice = buf.slice(i, Math.min(i + 40, buf.length));
