@@ -244,6 +244,9 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
 
 function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
   // EEPROM read response: DD E1 00 [LEN] [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHKSUM_H] [CHKSUM_L] 77
+  // Try to find complete frame - need at least 11 bytes
+  if (buf.length < 11) return null;
+  
   let i = 0;
   while (i < buf.length - 4) {
     if (buf[i] !== 0xdd) { i++; continue; }
@@ -251,7 +254,11 @@ function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
     const status = buf[i + 2];
     const len = buf[i + 3];
     if (cmd !== 0xe1 || status !== 0x00) { i++; continue; }
-    if (i + 4 + len + 3 > buf.length) break;
+    // Check if we have complete frame: DD E1 00 LEN DATA[len] CHK1 CHK2 77
+    if (i + 4 + len + 3 > buf.length) {
+      // Incomplete frame - return null but don't clear buffer
+      return null;
+    }
     if (buf[i + 4 + len + 2] !== 0x77) { i++; continue; }
     if (len >= 4) {
       const addr = (buf[i + 4] << 8) | buf[i + 5];
@@ -564,7 +571,7 @@ export default function BlePage() {
     rawFramesRef.current = [hexStr, ...rawFramesRef.current].slice(0, 20);
     setRawFrames([...rawFramesRef.current]);
 
-    // Check for EEPROM response first
+    // Check for EEPROM response first - don't clear buffer if incomplete
     if (eepromResolveRef.current) {
       const eepromVal = parseJBDEeprom(frameBufferRef.current);
       if (eepromVal) {
@@ -572,6 +579,11 @@ export default function BlePage() {
         eepromResolveRef.current = null;
         frameBufferRef.current = new Uint8Array(0);
         return;
+      }
+      // If we have data but no complete frame, keep accumulating
+      if (frameBufferRef.current.length > 50) {
+        // Too much data without complete frame - clear to avoid deadlock
+        frameBufferRef.current = new Uint8Array(0);
       }
     }
 
@@ -658,29 +670,34 @@ export default function BlePage() {
   }, [writeCmd]);
 
   // ─── MOS Control (JBD only) ───────────────────────────────────────────────
-  // JBD MOS control: DD 5A E1 02 [ADDR_H] [ADDR_L] [CHKSUM_H] [CHKSUM_L] 77
-  // Charge MOS: write 0x01 to addr 0xE1 (charge) / 0x00 to disable
-  // Discharge MOS: write 0x02 to addr 0xE2 / 0x00 to disable
-  // Simpler approach: use direct MOS control commands
-  // JBD charge MOS on:  DD 5A E1 02 00 01 FF FE 77  (some firmware)
-  // JBD charge MOS off: DD 5A E1 02 00 00 FF FF 77
-  // Actually JBD uses: write to register 0xE1 (charge) and 0xE2 (discharge)
-  // with value 0x01 = enable, 0x00 = disable
+  // JBD MOS control: try multiple formats
+  // Format 1: DD 5A E1 02 [VAL] [CHK_H] [CHK_L] 77 (write)
+  // Format 2: DD A5 E1 04 [ADDR] [LEN] [CHK] 77 (read status)
   const sendMosControl = useCallback(async (type: "charge" | "discharge", enable: boolean) => {
     if (bmsTypeRef.current !== "JBD") {
       setError("Керування MOS підтримується лише для JBD BMS");
       return;
     }
     setMosCmd(`${type}-${enable ? "on" : "off"}`);
-    // Build write command: DD 5A [CMD] [LEN] [DATA] [CHKSUM_H] [CHKSUM_L] 77
-    // For MOS control: CMD = 0xE1 (charge) or 0xE2 (discharge), DATA = 0x01/0x00
-    const cmd = type === "charge" ? 0xe1 : 0xe2;
+    
+    // Try direct MOS control command - some JBD firmwares use this format
+    // DD A5 E1 04 [ADDR_H] [ADDR_L] [LEN_H] [LEN_L] [CHK_H] [CHK_L] 77
+    // For charge MOS: addr 0x0001, discharge MOS: addr 0x0002
+    const addr = type === "charge" ? 0x0001 : 0x0002;
     const val = enable ? 0x01 : 0x00;
-    const frame = buildJbdWriteCmd(cmd, new Uint8Array([val]));
+    const addrH = (addr >> 8) & 0xff;
+    const addrL = addr & 0xff;
+    
+    // Build: DD A5 E1 04 ADDR_H ADDR_L 00 01 [CHK_H] [CHK_L] 77
+    const payload = new Uint8Array([0xe1, 0x04, addrH, addrL, 0x00, 0x01]);
+    const chk = jbdChecksum(payload);
+    const frame = new Uint8Array([0xdd, 0xa5, 0xe1, 0x04, addrH, addrL, 0x00, 0x01, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
+    
     await writeCmd(frame);
-    // Wait for response and refresh data
-    await new Promise(r => setTimeout(r, 300));
+    // Wait for response
+    await new Promise(r => setTimeout(r, 500));
     frameBufferRef.current = new Uint8Array(0);
+    // Refresh data
     await writeCmd(new Uint8Array([0xdd, 0xa5, 0x03, 0x00, 0xff, 0xfd, 0x77]));
     setTimeout(() => setMosCmd(null), 1500);
   }, [writeCmd]);
@@ -1306,12 +1323,27 @@ export default function BlePage() {
             <div className="bg-gray-900 border border-purple-500/30 rounded-xl p-4">
               <div className="flex items-center justify-between mb-3">
                 <h3 className="text-sm font-semibold text-purple-300">RAW HEX (останні 20 пакетів)</h3>
-                <button
-                  onClick={() => { rawFramesRef.current = []; setRawFrames([]); }}
-                  className="text-xs text-gray-500 hover:text-gray-300"
-                >
-                  Очистити
-                </button>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={() => {
+                      const hexText = rawFrames.join('\n');
+                      navigator.clipboard.writeText(hexText);
+                    }}
+                    className="text-xs px-2 py-1 rounded bg-purple-600/70 hover:bg-purple-500/70 text-white flex items-center gap-1"
+                    title="Копіювати всі"
+                  >
+                    <svg className="w-3 h-3" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M8 16H6a2 2 0 01-2-2V6a2 2 0 012-2h8a2 2 0 012 2v2m-6 12h8a2 2 0 002-2v-8a2 2 0 00-2-2h-8a2 2 0 00-2 2v8a2 2 0 002 2z" />
+                    </svg>
+                    Копіювати
+                  </button>
+                  <button
+                    onClick={() => { rawFramesRef.current = []; setRawFrames([]); }}
+                    className="text-xs text-gray-500 hover:text-gray-300"
+                  >
+                    Очистити
+                  </button>
+                </div>
               </div>
               {rawFrames.length === 0 ? (
                 <p className="text-xs text-gray-600">Немає даних. Натисніть «Запит».</p>
