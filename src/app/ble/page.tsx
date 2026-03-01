@@ -61,10 +61,14 @@ interface EepromParam {
 }
 
 // Comprehensive JBD EEPROM register map
+// Units after display scaling:
+//   0x10, 0x11: Display = raw/100 → Ah
+//   0x20, 0x21: Display = raw/100 → V
+//   0x12, 0x13, 0x32-0x35: Display = raw → mV
 const JBD_EEPROM_PARAMS: EepromParam[] = [
   // 1. Basic Settings & SOC Curve
-  { addr: 0x10, name: "Design Capacity (Nominal)", unit: "10mAh", scale: 1, signed: false, bytes: 2, category: "Basic" },
-  { addr: 0x11, name: "Cycle Capacity (Full charge)", unit: "10mAh", scale: 1, signed: false, bytes: 2, category: "Basic" },
+  { addr: 0x10, name: "Design Capacity (Nominal)", unit: "Ah", scale: 100, signed: false, bytes: 2, category: "Basic" },
+  { addr: 0x11, name: "Cycle Capacity (Full charge)", unit: "Ah", scale: 100, signed: false, bytes: 2, category: "Basic" },
   { addr: 0x12, name: "100% SOC Cell Voltage", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Basic" },
   { addr: 0x32, name: "80% SOC Cell Voltage", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Basic" },
   { addr: 0x33, name: "60% SOC Cell Voltage", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Basic" },
@@ -74,8 +78,8 @@ const JBD_EEPROM_PARAMS: EepromParam[] = [
   { addr: 0x14, name: "Self-Discharge Rate", unit: "0.1%/day", scale: 1, signed: false, bytes: 2, category: "Basic" },
 
   // 2. Voltage Protection (Pack & Cell)
-  { addr: 0x20, name: "Pack Over Voltage (POVP)", unit: "10mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
-  { addr: 0x21, name: "POVP Release (Recovery)", unit: "10mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
+  { addr: 0x20, name: "Pack Over Voltage (POVP)", unit: "V", scale: 100, signed: false, bytes: 2, category: "Voltage" },
+  { addr: 0x21, name: "POVP Release (Recovery)", unit: "V", scale: 100, signed: false, bytes: 2, category: "Voltage" },
   { addr: 0x22, name: "Pack Under Voltage (PUVP)", unit: "10mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
   { addr: 0x23, name: "PUVP Release (Recovery)", unit: "10mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
   { addr: 0x24, name: "Cell Over Voltage (COVP)", unit: "mV", scale: 1, signed: false, bytes: 2, category: "Voltage" },
@@ -324,7 +328,21 @@ function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
     if (expectedChk !== receivedChk) { i++; continue; }
     if (len === 2) {
       const raw = (buf[i + 4] << 8) | buf[i + 5];
-      return { addr, raw, display: raw.toString() };
+      // Apply display scaling per register address:
+      // 0x10, 0x11: divide by 100 to get Ah (e.g., 1200 = 12Ah)
+      // 0x20, 0x21: divide by 100 to get V (e.g., 420 = 4.2V)
+      // 0x12, 0x13, 0x32-0x35: keep as mV (already correct)
+      let display: string;
+      if (addr === 0x10 || addr === 0x11) {
+        display = (raw / 100).toFixed(2) + " Ah";
+      } else if (addr === 0x20 || addr === 0x21) {
+        display = (raw / 100).toFixed(2) + " V";
+      } else if (addr === 0x12 || addr === 0x13 || (addr >= 0x32 && addr <= 0x35)) {
+        display = raw + " mV";
+      } else {
+        display = raw.toString();
+      }
+      return { addr, raw, display };
     }
     i++;
   }
