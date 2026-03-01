@@ -211,11 +211,8 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
 
     const data = new DataView(buf.buffer, buf.byteOffset + i + 4, len);
 
-    console.warn(`[JBD] Frame detected: cmd=0x${cmd.toString(16)}, len=${len}, status=0x${status.toString(16)}`);
-
     if (cmd === 0x03 && len >= 20) {
       // Basic info response
-      console.warn(`[JBD] Parsing CMD 3, len=${len}, i=${i}, buf[i+4+20]=0x${buf[i + 4 + 20]?.toString(16) ?? 'undefined'}`);
       voltage = data.getUint16(0, false) / 100;           // total voltage in 10mV units
       const rawCurrent = data.getInt16(2, false);
       current = rawCurrent / 100;                          // current in 10mA units, signed
@@ -229,33 +226,8 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       // byte 18: version
       soc = buf[i + 4 + 19];                               // SOC %
       // bytes 20-21: MOSFET status (charge/discharge)
-      // Try multiple possible interpretations based on different JBD firmware versions
-      const chargeByte = buf[i + 4 + 20];
-      const dischargeByte = buf[i + 4 + 21];
-      
-      // DEBUG: Log full frame around MOSFET bytes to understand structure
-      const frameSlice = buf.slice(i, Math.min(i + 40, buf.length));
-      console.warn(`[JBD] Full CMD 3 frame (first 40 bytes): ${toHex(frameSlice)}`);
-      console.warn(`[JBD] Frame length=${len}, parsing bytes at offset 20,21: chargeByte=0x${chargeByte.toString(16).padStart(2, '0')}, dischargeByte=0x${dischargeByte.toString(16).padStart(2, '0')}`);
-      
-      // Interpretation 1: Original (0x01=ON for charge, 0x55=ON for discharge)
-      const chargeMosV1 = chargeByte === 0x01;
-      const dischargeMosV1 = dischargeByte === 0x55;
-      
-      // Interpretation 2: Bitwise (bit 0 = discharge, bit 1 = charge, 1=ON)
-      const combinedByte = (dischargeByte << 8) | chargeByte;
-      const chargeMosV2 = (combinedByte & 0x0002) !== 0;
-      const dischargeMosV2 = (combinedByte & 0x0001) !== 0;
-      
-      // Interpretation 3: Inverted (0x00=ON, non-zero=OFF)
-      const chargeMosV3 = chargeByte === 0x00;
-      const dischargeMosV3 = dischargeByte === 0x00;
-      
-      console.warn(`[JBD] MOSFET interpretations: V1(charge=${chargeMosV1},discharge=${dischargeMosV1}) V2(charge=${chargeMosV2},discharge=${dischargeMosV2}) V3(charge=${chargeMosV3},discharge=${dischargeMosV3})`);
-      
-      // Use Interpretation 1 as default (original)
-      chargeMos = chargeMosV1;
-      dischargeMos = dischargeMosV1;
+      chargeMos = buf[i + 4 + 20] === 0x01;
+      dischargeMos = buf[i + 4 + 21] === 0x55;
       // byte 21: cell count
       const numTemps = buf[i + 4 + 22];
       for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
@@ -623,20 +595,7 @@ export default function BlePage() {
     return () => clearTimeout(id);
   }, []);
 
-  // Track bmsData changes for debugging MOSFET status updates
-  const prevChargeMos = useRef<boolean | undefined>(undefined);
-  const prevDischargeMos = useRef<boolean | undefined>(undefined);
-  useEffect(() => {
-    if (bmsData) {
-      const chargeChanged = prevChargeMos.current !== bmsData.chargeMos;
-      const dischargeChanged = prevDischargeMos.current !== bmsData.dischargeMos;
-      if (chargeChanged || dischargeChanged) {
-        console.log(`[UI] MOSFET updated → Charge: ${bmsData.chargeMos ? 'ON' : 'OFF'}${chargeChanged ? ' *' : ''}, Discharge: ${bmsData.dischargeMos ? 'ON' : 'OFF'}${dischargeChanged ? ' *' : ''}`);
-      }
-      prevChargeMos.current = bmsData.chargeMos;
-      prevDischargeMos.current = bmsData.dischargeMos;
-    }
-  }, [bmsData]);
+
 
   // Refs to hold live BLE objects
   const bleDeviceRef = useRef<BluetoothDevice | null>(null);
@@ -665,15 +624,7 @@ export default function BlePage() {
     combined.set(chunk, frameBufferRef.current.length);
     frameBufferRef.current = combined;
 
-    // DEBUG: Log accumulated buffer info
-    console.log('[BLE] Frame buffer after:', frameBufferRef.current.length, 'bytes, accumulated');
-
-    const hexStr = toHex(chunk);
-    // DEBUG: Log chunk info for troubleshooting index issues
-    console.log('[BLE] Chunk received:', chunk.length, 'bytes:', hexStr.substring(0, 60));
-    console.log('[BLE] Frame buffer before:', frameBufferRef.current.length, 'bytes');
-    
-    // Store accumulated buffer in rawFrames for debugging (not individual chunks)
+    // Store accumulated buffer in rawFrames for debugging
     const accumulatedHex = toHex(frameBufferRef.current);
     rawFramesRef.current = [accumulatedHex, ...rawFramesRef.current].slice(0, 20);
     setRawFrames([...rawFramesRef.current]);
@@ -716,15 +667,9 @@ export default function BlePage() {
     }
 
     if (parsed) {
-      // DEBUG: Log successful parse details
-      const frameCmd = frameBufferRef.current[1] ?? 0;
-      console.log('[BLE] Parse success:', bmsTypeRef.current, 'CMD:', frameCmd.toString(16).toUpperCase(), 'Voltage:', parsed.voltage, 'SOC:', parsed.soc);
-      console.log('[BLE] Parsed MOSFET values → chargeMos:', parsed.chargeMos, 'dischargeMos:', parsed.dischargeMos);
       const prev = bmsDataRef.current;
       const newChargeMos = parsed.chargeMos ?? prev?.chargeMos ?? true;
       const newDischargeMos = parsed.dischargeMos ?? prev?.dischargeMos ?? true;
-      console.log('[BLE] State update → prev.chargeMos:', prev?.chargeMos, 'new.chargeMos:', newChargeMos);
-      console.log('[BLE] State update → prev.dischargeMos:', prev?.dischargeMos, 'new.dischargeMos:', newDischargeMos);
       setBmsData({
         voltage: parsed.voltage ?? prev?.voltage ?? 0,
         current: parsed.current ?? prev?.current ?? 0,
@@ -746,7 +691,6 @@ export default function BlePage() {
         deviceName: parsed.deviceName ?? prev?.deviceName,
       });
       // Clear buffer after successful parse to avoid stale data
-      console.log('[BLE] Buffer cleared after parse, frame was complete');
       frameBufferRef.current = new Uint8Array(0);
     } else if (buf.length > 512) {
       // Buffer too large without a valid frame — clear it
@@ -756,22 +700,16 @@ export default function BlePage() {
 
   const writeCmd = useCallback(async (cmd: Uint8Array) => {
     const writeChar = writeCharRef.current;
-    if (!writeChar) {
-      console.log('[writeCmd] No write characteristic available');
-      return;
-    }
+    if (!writeChar) return;
     // Copy into a plain ArrayBuffer to satisfy Web Bluetooth API type constraints
     const buf: Uint8Array<ArrayBuffer> = new Uint8Array(cmd);
-    console.log('[writeCmd] Sending:', toHex(cmd));
     try {
       await writeChar.writeValueWithoutResponse(buf);
-      console.log('[writeCmd] Sent via writeValueWithoutResponse');
     } catch {
       try {
         await writeChar.writeValue(buf);
-        console.log('[writeCmd] Sent via writeValue');
-      } catch (e) { 
-        console.log('[writeCmd] Error sending:', e); 
+      } catch {
+        // Ignore errors
       }
     }
   }, []);
@@ -814,7 +752,6 @@ export default function BlePage() {
     
     // First, enter factory mode (required for MOSFET control)
     const factoryCmd = new Uint8Array([0xdd, 0x5a, 0x00, 0x02, 0x56, 0x78, 0xff, 0x30, 0x77]);
-    console.log("[MOSFET] Entering factory mode:", toHex(factoryCmd));
     await writeCmd(factoryCmd);
     await new Promise(r => setTimeout(r, 300));
     
@@ -822,7 +759,6 @@ export default function BlePage() {
     const readPayload = new Uint8Array([0xe1, 0x02, 0x00, 0x00]);
     const readChk = jbdChecksum(readPayload);
     const readFrame = new Uint8Array([0xdd, 0xa5, 0xe1, 0x02, 0x00, 0x00, (readChk >> 8) & 0xff, readChk & 0xff, 0x77]);
-    console.log("[MOSFET] Reading current status:", toHex(readFrame));
     await writeCmd(readFrame);
     await new Promise(r => setTimeout(r, 300));
     
@@ -835,7 +771,6 @@ export default function BlePage() {
     if (buf.length >= 8) {
       // Response format: DD A5 E1 02 VAL_L VAL_H CHKSUM_H CHKSUM_L 77
       currentMask = buf[4] | (buf[5] << 8);
-      console.log("[MOSFET] Current mask: 0x" + currentMask.toString(16).padStart(4, '0'));
     }
     frameBufferRef.current = new Uint8Array(0);
     
@@ -857,8 +792,6 @@ export default function BlePage() {
       }
     }
     
-    console.log(`[MOSFET] ${type} ${enable ? "ON" : "OFF"}: oldMask=0x${currentMask.toString(16).padStart(4, '0')} newMask=0x${newMask.toString(16).padStart(4, '0')}`);
-    
     // Build write command: DD 5A E1 02 [VAL_L] [VAL_H] [CHKSUM] 77
     const valL = newMask & 0xff;
     const valH = (newMask >> 8) & 0xff;
@@ -866,23 +799,16 @@ export default function BlePage() {
     const writeChk = jbdChecksum(writePayload);
     const frame = new Uint8Array([0xdd, 0x5a, 0xe1, 0x02, valL, valH, (writeChk >> 8) & 0xff, writeChk & 0xff, 0x77]);
     
-    // DEBUG: Log the actual command being sent
-    const frameHex = toHex(frame);
-    console.log(`[MOSFET] Sending frame: ${frameHex}`);
-    
     await writeCmd(frame);
-    console.log(`[MOSFET] Frame sent successfully`);
     // Wait longer for BMS to process and respond
     await new Promise(r => setTimeout(r, 800));
     frameBufferRef.current = new Uint8Array(0);
     // Refresh data - wait for BMS to apply changes
     await new Promise(r => setTimeout(r, 300));
     await writeCmd(new Uint8Array([0xdd, 0xa5, 0x03, 0x00, 0xff, 0xfd, 0x77]));
-    console.log(`[MOSFET] Refresh data request sent`);
     
     // Exit factory mode
     const saveCmd = new Uint8Array([0xdd, 0x5a, 0x01, 0x02, 0x28, 0x28, 0xff, 0xad, 0x77]);
-    console.log("[MOSFET] Exiting factory mode:", toHex(saveCmd));
     await writeCmd(saveCmd);
     
     setTimeout(() => setMosCmd(null), 1500);
@@ -897,7 +823,6 @@ export default function BlePage() {
       return;
     }
     const factoryCmd = new Uint8Array([0xdd, 0x5a, 0x00, 0x02, 0x56, 0x78, 0xff, 0x30, 0x77]);
-    console.log("[Factory] Activating factory mode:", toHex(factoryCmd));
     await writeCmd(factoryCmd);
     setMosCmd("FACTORY");
     setTimeout(() => setMosCmd(null), 2000);
@@ -911,7 +836,6 @@ export default function BlePage() {
       return;
     }
     const saveCmd = new Uint8Array([0xdd, 0x5a, 0x01, 0x02, 0x28, 0x28, 0xff, 0xad, 0x77]);
-    console.log("[Factory] Saving and exiting:", toHex(saveCmd));
     await writeCmd(saveCmd);
     setMosCmd("SAVED");
     setTimeout(() => setMosCmd(null), 2000);
@@ -930,10 +854,6 @@ export default function BlePage() {
     const payload = new Uint8Array([0xe1, 0x04, addrH, addrL, 0x00, 0x02]);
     const chk = jbdChecksum(payload);
     const frame = new Uint8Array([0xdd, 0xa5, 0xe1, 0x04, addrH, addrL, 0x00, 0x02, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
-
-    // DEBUG: Log EEPROM read command
-    console.log(`[EEPROM] Reading addr 0x${addr.toString(16).padStart(4, '0')}: ${toHex(frame)}`);
-    
     return new Promise((resolve) => {
       eepromResolveRef.current = resolve;
       writeCmd(frame);
