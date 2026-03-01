@@ -223,36 +223,57 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
     const data = new DataView(buf.buffer, buf.byteOffset + i + 4, len);
 
     if (cmd === 0x03 && len >= 26) {
-      // Basic info response - need at least 23 bytes to access all fields including temps
-      voltage = data.getUint16(0, false) / 100;           // total voltage in 10mV units
+      // Basic info response - JBD 0x03 protocol specification
+      // Format: DD 03 [status] [len] [DATA...] [checksum] 77
+      // DATA starts at index 4 relative to packet start
+      // Byte positions in DATA: 0=voltage_H, 1=voltage_L, 2=current_H, 3=current_L, etc.
+      
+      // Total voltage (bytes 0-1 in DATA = bytes 4-5 in packet): 0x0E18 = 3608 → 36.08V
+      voltage = data.getUint16(0, false) / 100;
+      // Current (bytes 2-3 in DATA = bytes 6-7 in packet): signed, positive=charge, negative=discharge
       const rawCurrent = data.getInt16(2, false);
-      current = rawCurrent / 100;                          // current in 10mA units, signed
-      remainingCapacity = data.getUint16(4, false) / 100; // remaining capacity in 10mAh
-      capacity = data.getUint16(6, false) / 100;           // nominal capacity in 10mAh
+      current = rawCurrent / 100;
+      // Remaining capacity (bytes 4-5 in DATA = bytes 8-9 in packet): 0x01E0 = 480 → 4.80Ah
+      remainingCapacity = data.getUint16(4, false) / 100;
+      // Nominal capacity (bytes 6-7 in DATA = bytes 10-11 in packet): 0x04B0 = 1200 → 12.0Ah
+      capacity = data.getUint16(6, false) / 100;
+      // Cycle count (bytes 8-9 in DATA = bytes 12-13 in packet)
       cycles = data.getUint16(8, false);
-      // bytes 10-11: manufacture date
-      // bytes 12-13: balance status low
-      // bytes 14-15: balance status high
-      const protection = data.getUint16(16, false);
-      // byte 18: version
-      soc = data.getUint8(19);                             // SOC %
-      // byte 26 (index 25): MOSFET status - bit 0 = Discharge, bit 1 = Charge
-      // 0x00 = both disabled, 0x01 = discharge only, 0x02 = charge only, 0x03 = both enabled
-      const fetByte = data.getUint8(25);
-      dischargeMos = (fetByte & 0x01) !== 0;               // bit 0: Discharge enabled
-      chargeMos = (fetByte & 0x02) !== 0;                 // bit 1: Charge enabled
-      // byte 25: MOSFET status (index 25)
-      // bytes 26+: temperatures start at index 26
-      const numTemps = data.getUint8(26);
-      for (let t = 0; t < numTemps && i + 4 + 28 + t * 2 + 1 < buf.length; t++) {
-        const rawTemp = data.getUint16(27 + t * 2, false);
-        temps.push(parseFloat(((rawTemp - 2731) / 10).toFixed(1)));
-      }
-      // Check balance bits
+      // Production date (bytes 10-11 in DATA = bytes 14-15 in packet): (Year-2000)<<9 | Month<<5 | Day
+      // Balance Low 16 (bytes 12-13 in DATA = bytes 16-17 in packet): bitmask for cells 1-16
+      // Balance High 16 (bytes 14-15 in DATA = bytes 18-19 in packet): bitmask for cells 17-32
       const balLow = data.getUint16(12, false);
       const balHigh = data.getUint16(14, false);
       balancing = (balLow | balHigh) !== 0;
+      
+      // Protection/Errors (bytes 16-17 in DATA = bytes 20-21 in packet)
+      // Bitmask: 0x0001=Cell Overvoltage, 0x0002=Cell Undervoltage, 0x0010=Pack Overvoltage, 0x1000=Pack Undervoltage
+      const protection = data.getUint16(16, false);
+      
+      // Firmware version (byte 18 in DATA = byte 22 in packet): 0x32 = 50 = version 5.0
+      // SOC (byte 19 in DATA = byte 23 in packet): 0x28 = 40%
+      soc = data.getUint8(19);
+      
+      // MOSFET status (byte 20 in DATA = byte 24 in packet): bit 0=Discharge, bit 1=Charge
+      // 0x00=both OFF, 0x01=discharge ON, 0x02=charge ON, 0x03=both ON
+      const fetByte = data.getUint8(20);
+      dischargeMos = (fetByte & 0x01) !== 0;
+      chargeMos = (fetByte & 0x02) !== 0;
+      
+      // Cell count (byte 21 in DATA = byte 25 in packet): 0x0A = 10S
+      // NTC count (byte 22 in DATA = byte 26 in packet): 0x02 = 2 temperature sensors
+      const numCells = data.getUint8(21);
+      const numTemps = data.getUint8(22);
+      
+      // Temperature 1 (bytes 23-24 in DATA = bytes 27-28 in packet): (value - 2731) / 10
+      // Temperature 2 (bytes 25-26 in DATA = bytes 29-30 in packet)
+      for (let t = 0; t < numTemps && t * 2 < len - 23; t++) {
+        const rawTemp = data.getUint16(23 + t * 2, false);
+        temps.push(parseFloat(((rawTemp - 2731) / 10).toFixed(1)));
+      }
+      
       void protection; // suppress unused warning
+      void numCells;    // can be used for validation
       found = true;
     } else if (cmd === 0x04 && len >= 2) {
       // Cell voltages response: 2 bytes per cell in mV
