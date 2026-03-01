@@ -211,6 +211,8 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
 
     const data = new DataView(buf.buffer, buf.byteOffset + i + 4, len);
 
+    console.log(`[JBD] Frame detected: cmd=0x${cmd.toString(16)}, len=${len}, status=0x${status.toString(16)}`);
+
     if (cmd === 0x03 && len >= 20) {
       // Basic info response
       console.log(`[JBD] Parsing CMD 3, len=${len}, i=${i}, buf[i+4+20]=0x${buf[i + 4 + 20]?.toString(16) ?? 'undefined'}`);
