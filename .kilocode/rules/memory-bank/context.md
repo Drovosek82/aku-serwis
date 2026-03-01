@@ -22,6 +22,7 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 - [x] JK BMS, DALY BMS, ANT BMS protocol parsers implemented
 - [x] Raw HEX debug panel added (toggle with HEX button) for unknown BMS debugging
 - [x] Added @types/web-bluetooth dev dependency for TypeScript support
+- [x] Added JBD BMS (Jiabaida/Smart BMS) protocol support — service 0xFF00, commands DD A5 03 (basic info) + DD A5 04 (cell voltages), full parser for voltage/current/SOC/cells/temps/MOS/cycles
 
 ## Current Structure
 
