@@ -10,7 +10,7 @@ const BMS_PROFILES = {
     serviceUUID: "0000ff00-0000-1000-8000-00805f9b34fb",
     notifyUUID: "0000ff01-0000-1000-8000-00805f9b34fb",
     writeUUID: "0000ff02-0000-1000-8000-00805f9b34fb",
-    // JBD: request basic info (0x03) then cell voltages (0x04)
+    // JBD: request basic info (0x03) then cell voltages (0x04) then hw version (0x05)
     activationCmd: new Uint8Array([0xdd, 0xa5, 0x03, 0x00, 0xff, 0xfd, 0x77]),
   },
   JK: {
@@ -40,6 +40,38 @@ const BMS_PROFILES = {
 
 type BmsType = keyof typeof BMS_PROFILES;
 
+// ─── JBD EEPROM Parameter Definitions ────────────────────────────────────────
+// JBD EEPROM registers (read via 0xE1, write via 0xE2)
+// Format: { addr, name, unit, scale, signed }
+interface EepromParam {
+  addr: number;
+  name: string;
+  unit: string;
+  scale: number;
+  signed: boolean;
+  bytes: 2 | 4;
+}
+
+const JBD_EEPROM_PARAMS: EepromParam[] = [
+  { addr: 0x10, name: "Напруга захисту від перезаряду (клітинка)", unit: "мВ", scale: 1, signed: false, bytes: 2 },
+  { addr: 0x11, name: "Напруга відновлення перезаряду (клітинка)", unit: "мВ", scale: 1, signed: false, bytes: 2 },
+  { addr: 0x12, name: "Напруга захисту від надрозряду (клітинка)", unit: "мВ", scale: 1, signed: false, bytes: 2 },
+  { addr: 0x13, name: "Напруга відновлення надрозряду (клітинка)", unit: "мВ", scale: 1, signed: false, bytes: 2 },
+  { addr: 0x14, name: "Захист від перезаряду (пакет)", unit: "мВ", scale: 1, signed: false, bytes: 2 },
+  { addr: 0x15, name: "Захист від надрозряду (пакет)", unit: "мВ", scale: 1, signed: false, bytes: 2 },
+  { addr: 0x16, name: "Захист від надструму заряду", unit: "мА", scale: 10, signed: false, bytes: 2 },
+  { addr: 0x17, name: "Захист від надструму розряду", unit: "мА", scale: 10, signed: false, bytes: 2 },
+  { addr: 0x18, name: "Захист від надтемператури заряду", unit: "°C×10", scale: 1, signed: true, bytes: 2 },
+  { addr: 0x19, name: "Захист від надтемператури розряду", unit: "°C×10", scale: 1, signed: true, bytes: 2 },
+  { addr: 0x1A, name: "Захист від низької температури заряду", unit: "°C×10", scale: 1, signed: true, bytes: 2 },
+  { addr: 0x1B, name: "Захист від низької температури розряду", unit: "°C×10", scale: 1, signed: true, bytes: 2 },
+  { addr: 0x1C, name: "Ємність батареї", unit: "мАг", scale: 10, signed: false, bytes: 2 },
+  { addr: 0x1D, name: "Кількість клітинок", unit: "шт", scale: 1, signed: false, bytes: 2 },
+  { addr: 0x1E, name: "Кількість датчиків температури", unit: "шт", scale: 1, signed: false, bytes: 2 },
+  { addr: 0x1F, name: "Рівень заряду (SOC)", unit: "%", scale: 1, signed: false, bytes: 2 },
+  { addr: 0x20, name: "Кількість циклів", unit: "цикл", scale: 1, signed: false, bytes: 2 },
+];
+
 // ─── Interfaces ───────────────────────────────────────────────────────────────
 
 interface BmsData {
@@ -58,6 +90,15 @@ interface BmsData {
   cellCount: number;
   rawFrames: string[];
   bmsType: BmsType | "UNKNOWN";
+  hwVersion?: string;
+  swVersion?: string;
+  deviceName?: string;
+}
+
+interface EepromValue {
+  addr: number;
+  raw: number;
+  display: string;
 }
 
 // ─── BMS Parsers ─────────────────────────────────────────────────────────────
@@ -69,9 +110,30 @@ function jbdChecksum(data: Uint8Array): number {
   return (0x10000 - (sum & 0xffff)) & 0xffff;
 }
 
+// Build JBD write command with checksum
+// Frame: DD 5A [CMD] [LEN] [DATA...] [CHKSUM_H] [CHKSUM_L] 77
+function buildJbdWriteCmd(cmd: number, data: Uint8Array): Uint8Array {
+  const payload = new Uint8Array(data.length + 2);
+  payload[0] = cmd;
+  payload[1] = data.length;
+  payload.set(data, 2);
+  // checksum over cmd + len + data
+  const chk = jbdChecksum(payload.slice(0, 2 + data.length));
+  const frame = new Uint8Array(4 + data.length + 3);
+  frame[0] = 0xdd;
+  frame[1] = 0x5a;
+  frame[2] = cmd;
+  frame[3] = data.length;
+  frame.set(data, 4);
+  frame[4 + data.length] = (chk >> 8) & 0xff;
+  frame[4 + data.length + 1] = chk & 0xff;
+  frame[4 + data.length + 2] = 0x77;
+  return frame;
+}
+
 function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
   // JBD frame: DD [CMD] [STATUS 00=ok] [LEN] [DATA...] [CHKSUM_H] [CHKSUM_L] 77
-  // CMD 0x03 = basic info, CMD 0x04 = cell voltages
+  // CMD 0x03 = basic info, CMD 0x04 = cell voltages, CMD 0x05 = hw/sw version
   // Use undefined for fields not present in this packet so merging with ?? works correctly
   let voltage: number | undefined;
   let current: number | undefined;
@@ -82,6 +144,9 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
   let chargeMos: boolean | undefined;
   let dischargeMos: boolean | undefined;
   let balancing: boolean | undefined;
+  let hwVersion: string | undefined;
+  let swVersion: string | undefined;
+  let deviceName: string | undefined;
   const cells: number[] = [];
   const temps: number[] = [];
   let found = false;
@@ -135,6 +200,22 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
         cells.push(data.getUint16(c, false) / 1000);
       }
       found = true;
+    } else if (cmd === 0x05) {
+      // Hardware/Software version and device name
+      // Format: [HW_VER_H] [HW_VER_L] [SW_VER_H] [SW_VER_L] [NAME bytes...]
+      if (len >= 4) {
+        const hwMaj = buf[i + 4];
+        const hwMin = buf[i + 5];
+        const swMaj = buf[i + 6];
+        const swMin = buf[i + 7];
+        hwVersion = `${hwMaj}.${hwMin}`;
+        swVersion = `${swMaj}.${swMin}`;
+        if (len > 4) {
+          const nameBytes = buf.slice(i + 8, i + 4 + len);
+          deviceName = new TextDecoder("utf-8", { fatal: false }).decode(nameBytes).replace(/\0/g, "").trim();
+        }
+      }
+      found = true;
     }
 
     i = end + 3; // skip past end marker 0x77
@@ -153,9 +234,33 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
     ...(balancing !== undefined && { balancing }),
     ...(temps.length > 0 && { temperature: temps }),
     ...(cells.length > 0 && { cellVoltages: cells, cellCount: cells.length }),
+    ...(hwVersion !== undefined && { hwVersion }),
+    ...(swVersion !== undefined && { swVersion }),
+    ...(deviceName !== undefined && { deviceName }),
     status: "OK",
     bmsType: "JBD",
   };
+}
+
+function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
+  // EEPROM read response: DD E1 00 [LEN] [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHKSUM_H] [CHKSUM_L] 77
+  let i = 0;
+  while (i < buf.length - 4) {
+    if (buf[i] !== 0xdd) { i++; continue; }
+    const cmd = buf[i + 1];
+    const status = buf[i + 2];
+    const len = buf[i + 3];
+    if (cmd !== 0xe1 || status !== 0x00) { i++; continue; }
+    if (i + 4 + len + 3 > buf.length) break;
+    if (buf[i + 4 + len + 2] !== 0x77) { i++; continue; }
+    if (len >= 4) {
+      const addr = (buf[i + 4] << 8) | buf[i + 5];
+      const raw = (buf[i + 6] << 8) | buf[i + 7];
+      return { addr, raw, display: raw.toString() };
+    }
+    i++;
+  }
+  return null;
 }
 
 function parseJK(buf: Uint8Array): Partial<BmsData> | null {
@@ -352,15 +457,6 @@ function toHex(buf: Uint8Array): string {
   return Array.from(buf).map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
 }
 
-function detectBmsType(serviceUUIDs: string[]): BmsType | null {
-  for (const [type, profile] of Object.entries(BMS_PROFILES)) {
-    if (serviceUUIDs.some(u => u.toLowerCase() === profile.serviceUUID)) {
-      return type as BmsType;
-    }
-  }
-  return null;
-}
-
 // ─── Sub-components ───────────────────────────────────────────────────────────
 
 function RssiBar({ rssi }: { rssi: number }) {
@@ -422,6 +518,13 @@ export default function BlePage() {
   const [rawFrames, setRawFrames] = useState<string[]>([]);
   const [showRaw, setShowRaw] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [showEeprom, setShowEeprom] = useState(false);
+  const [eepromValues, setEepromValues] = useState<Record<number, EepromValue>>({});
+  const [eepromLoading, setEepromLoading] = useState(false);
+  const [eepromWriteAddr, setEepromWriteAddr] = useState<number | null>(null);
+  const [eepromWriteVal, setEepromWriteVal] = useState("");
+  const [mosCmd, setMosCmd] = useState<string | null>(null);
+
   // Detect BLE support after mount to avoid SSR hydration mismatch.
   // We use a ref to store the value and a state initialized to null.
   const bleSupportedRef = useRef<boolean | null>(null);
@@ -444,6 +547,7 @@ export default function BlePage() {
   const frameBufferRef = useRef<Uint8Array>(new Uint8Array(0));
   const bmsTypeRef = useRef<BmsType | "UNKNOWN">("UNKNOWN");
   const rawFramesRef = useRef<string[]>([]);
+  const eepromResolveRef = useRef<((val: EepromValue | null) => void) | null>(null);
 
   // Accumulate incoming BLE notification chunks and try to parse
   const handleNotification = useCallback((event: Event) => {
@@ -459,6 +563,17 @@ export default function BlePage() {
     const hexStr = toHex(chunk);
     rawFramesRef.current = [hexStr, ...rawFramesRef.current].slice(0, 20);
     setRawFrames([...rawFramesRef.current]);
+
+    // Check for EEPROM response first
+    if (eepromResolveRef.current) {
+      const eepromVal = parseJBDEeprom(frameBufferRef.current);
+      if (eepromVal) {
+        eepromResolveRef.current(eepromVal);
+        eepromResolveRef.current = null;
+        frameBufferRef.current = new Uint8Array(0);
+        return;
+      }
+    }
 
     // Try to parse with known protocols
     const buf = frameBufferRef.current;
@@ -498,6 +613,9 @@ export default function BlePage() {
         cellCount: parsed!.cellCount ?? prev?.cellCount ?? 0,
         rawFrames: rawFramesRef.current,
         bmsType: bmsTypeRef.current,
+        hwVersion: parsed!.hwVersion ?? prev?.hwVersion,
+        swVersion: parsed!.swVersion ?? prev?.swVersion,
+        deviceName: parsed!.deviceName ?? prev?.deviceName,
       }));
       // Clear buffer after successful parse to avoid stale data
       frameBufferRef.current = new Uint8Array(0);
@@ -528,14 +646,106 @@ export default function BlePage() {
     if (!profile.activationCmd) return;
 
     if (bmsType === "JBD") {
-      // JBD: send basic info request, then cell voltages request
+      // JBD: send basic info request, then cell voltages request, then hw version
       await writeCmd(new Uint8Array([0xdd, 0xa5, 0x03, 0x00, 0xff, 0xfd, 0x77]));
       await new Promise(r => setTimeout(r, 200));
       await writeCmd(new Uint8Array([0xdd, 0xa5, 0x04, 0x00, 0xff, 0xfc, 0x77]));
+      await new Promise(r => setTimeout(r, 200));
+      await writeCmd(new Uint8Array([0xdd, 0xa5, 0x05, 0x00, 0xff, 0xfb, 0x77]));
     } else {
       await writeCmd(new Uint8Array(profile.activationCmd));
     }
   }, [writeCmd]);
+
+  // ─── MOS Control (JBD only) ───────────────────────────────────────────────
+  // JBD MOS control: DD 5A E1 02 [ADDR_H] [ADDR_L] [CHKSUM_H] [CHKSUM_L] 77
+  // Charge MOS: write 0x01 to addr 0xE1 (charge) / 0x00 to disable
+  // Discharge MOS: write 0x02 to addr 0xE2 / 0x00 to disable
+  // Simpler approach: use direct MOS control commands
+  // JBD charge MOS on:  DD 5A E1 02 00 01 FF FE 77  (some firmware)
+  // JBD charge MOS off: DD 5A E1 02 00 00 FF FF 77
+  // Actually JBD uses: write to register 0xE1 (charge) and 0xE2 (discharge)
+  // with value 0x01 = enable, 0x00 = disable
+  const sendMosControl = useCallback(async (type: "charge" | "discharge", enable: boolean) => {
+    if (bmsTypeRef.current !== "JBD") {
+      setError("Керування MOS підтримується лише для JBD BMS");
+      return;
+    }
+    setMosCmd(`${type}-${enable ? "on" : "off"}`);
+    // Build write command: DD 5A [CMD] [LEN] [DATA] [CHKSUM_H] [CHKSUM_L] 77
+    // For MOS control: CMD = 0xE1 (charge) or 0xE2 (discharge), DATA = 0x01/0x00
+    const cmd = type === "charge" ? 0xe1 : 0xe2;
+    const val = enable ? 0x01 : 0x00;
+    const frame = buildJbdWriteCmd(cmd, new Uint8Array([val]));
+    await writeCmd(frame);
+    // Wait for response and refresh data
+    await new Promise(r => setTimeout(r, 300));
+    frameBufferRef.current = new Uint8Array(0);
+    await writeCmd(new Uint8Array([0xdd, 0xa5, 0x03, 0x00, 0xff, 0xfd, 0x77]));
+    setTimeout(() => setMosCmd(null), 1500);
+  }, [writeCmd]);
+
+  // ─── EEPROM Read/Write (JBD only) ─────────────────────────────────────────
+  // JBD EEPROM read: DD A5 E1 04 [ADDR_H] [ADDR_L] [LEN_H] [LEN_L] [CHKSUM_H] [CHKSUM_L] 77
+  // JBD EEPROM write: DD 5A E2 04 [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHKSUM_H] [CHKSUM_L] 77
+  const readEepromParam = useCallback(async (addr: number): Promise<EepromValue | null> => {
+    if (!writeCharRef.current) return null;
+    // Build read command: DD A5 E1 04 [ADDR_H] [ADDR_L] 00 02 [CHKSUM_H] [CHKSUM_L] 77
+    const addrH = (addr >> 8) & 0xff;
+    const addrL = addr & 0xff;
+    // checksum over: E1 04 ADDR_H ADDR_L 00 02
+    const payload = new Uint8Array([0xe1, 0x04, addrH, addrL, 0x00, 0x02]);
+    const chk = jbdChecksum(payload);
+    const frame = new Uint8Array([0xdd, 0xa5, 0xe1, 0x04, addrH, addrL, 0x00, 0x02, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
+
+    return new Promise((resolve) => {
+      eepromResolveRef.current = resolve;
+      writeCmd(frame);
+      // Timeout after 2s
+      setTimeout(() => {
+        if (eepromResolveRef.current === resolve) {
+          eepromResolveRef.current = null;
+          resolve(null);
+        }
+      }, 2000);
+    });
+  }, [writeCmd]);
+
+  const loadAllEeprom = useCallback(async () => {
+    if (bmsTypeRef.current !== "JBD") {
+      setError("EEPROM доступний лише для JBD BMS");
+      return;
+    }
+    setEepromLoading(true);
+    const values: Record<number, EepromValue> = {};
+    for (const param of JBD_EEPROM_PARAMS) {
+      const val = await readEepromParam(param.addr);
+      if (val) {
+        values[param.addr] = val;
+      }
+      await new Promise(r => setTimeout(r, 150));
+    }
+    setEepromValues(values);
+    setEepromLoading(false);
+  }, [readEepromParam]);
+
+  const writeEepromParam = useCallback(async (addr: number, rawVal: number) => {
+    if (!writeCharRef.current) return;
+    const addrH = (addr >> 8) & 0xff;
+    const addrL = addr & 0xff;
+    const valH = (rawVal >> 8) & 0xff;
+    const valL = rawVal & 0xff;
+    const frame = buildJbdWriteCmd(0xe2, new Uint8Array([addrH, addrL, valH, valL]));
+    await writeCmd(frame);
+    await new Promise(r => setTimeout(r, 300));
+    // Re-read to confirm
+    const updated = await readEepromParam(addr);
+    if (updated) {
+      setEepromValues(prev => ({ ...prev, [addr]: updated }));
+    }
+    setEepromWriteAddr(null);
+    setEepromWriteVal("");
+  }, [writeCmd, readEepromParam]);
 
   const startScan = useCallback(async () => {
     if (!bleSupported) { setError("Web Bluetooth не підтримується. Використовуйте Chrome/Edge на ПК або Android."); return; }
@@ -613,6 +823,7 @@ export default function BlePage() {
         setConnected(null);
         setBmsData(null);
         setAutoRead(false);
+        setEepromValues({});
         if (intervalRef.current) clearInterval(intervalRef.current);
       });
 
@@ -653,6 +864,8 @@ export default function BlePage() {
     setBmsData(null);
     setAutoRead(false);
     setRawFrames([]);
+    setEepromValues({});
+    setShowEeprom(false);
   }, [handleNotification]);
 
   const requestData = useCallback(async () => {
@@ -663,13 +876,16 @@ export default function BlePage() {
   const toggleAutoRead = useCallback(() => {
     setAutoRead(v => {
       if (!v) {
-        intervalRef.current = setInterval(requestData, 3000);
+        // Auto-read every 2 seconds
+        intervalRef.current = setInterval(requestData, 2000);
       } else {
         if (intervalRef.current) clearInterval(intervalRef.current);
       }
       return !v;
     });
   }, [requestData]);
+
+  const isJbd = bmsData?.bmsType === "JBD";
 
   return (
     <div className="max-w-4xl mx-auto px-4 py-6">
@@ -744,6 +960,9 @@ export default function BlePage() {
                   Невідомий протокол
                 </span>
               )}
+              {bmsData?.hwVersion && (
+                <span className="text-xs text-gray-500 font-mono">HW:{bmsData.hwVersion} SW:{bmsData.swVersion}</span>
+              )}
             </div>
             <div className="flex items-center gap-2 flex-wrap">
               <button
@@ -754,7 +973,7 @@ export default function BlePage() {
                     : "bg-gray-800 border-gray-700 text-gray-400"
                 }`}
               >
-                {autoRead ? "⏱ Авто 3с" : "⏸ Ручний"}
+                {autoRead ? "⏱ Авто 2с" : "⏸ Ручний"}
               </button>
               <button
                 onClick={requestData}
@@ -762,6 +981,16 @@ export default function BlePage() {
               >
                 Запит
               </button>
+              {isJbd && (
+                <button
+                  onClick={() => setShowEeprom(v => !v)}
+                  className={`text-xs px-3 py-1.5 rounded-lg border transition-colors ${
+                    showEeprom ? "bg-orange-500/20 border-orange-500/40 text-orange-400" : "bg-gray-800 border-gray-700 text-gray-400"
+                  }`}
+                >
+                  EEPROM
+                </button>
+              )}
               <button
                 onClick={() => setShowRaw(v => !v)}
                 className={`text-xs px-3 py-1.5 rounded-lg border transition-colors ${
@@ -822,28 +1051,117 @@ export default function BlePage() {
                     </div>
                   </div>
                 )}
+
+                {/* MOS Status + Control */}
                 <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
                   <h3 className="text-sm font-semibold text-gray-300 mb-3">Стан MOS / Балансування</h3>
                   <div className="flex flex-col gap-2">
-                    {[
-                      { label: "Зарядний MOS", value: bmsData.chargeMos },
-                      { label: "Розрядний MOS", value: bmsData.dischargeMos },
-                      { label: "Балансування", value: bmsData.balancing },
-                    ].map((item) => (
-                      <div key={item.label} className="flex items-center justify-between">
-                        <span className="text-sm text-gray-400">{item.label}</span>
+                    {/* Charge MOS */}
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm text-gray-400">Зарядний MOS</span>
+                      <div className="flex items-center gap-2">
                         <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${
-                          item.value
+                          bmsData.chargeMos
                             ? "bg-green-500/20 text-green-400 border-green-500/30"
                             : "bg-red-500/20 text-red-400 border-red-500/30"
                         }`}>
-                          {item.value ? "Увімк." : "Вимк."}
+                          {bmsData.chargeMos ? "Увімк." : "Вимк."}
                         </span>
+                        {isJbd && (
+                          <div className="flex gap-1">
+                            <button
+                              onClick={() => sendMosControl("charge", true)}
+                              disabled={mosCmd !== null}
+                              className="text-xs px-2 py-0.5 rounded bg-green-600/70 hover:bg-green-500/70 text-white disabled:opacity-40 transition-colors"
+                            >
+                              {mosCmd === "charge-on" ? "..." : "ON"}
+                            </button>
+                            <button
+                              onClick={() => sendMosControl("charge", false)}
+                              disabled={mosCmd !== null}
+                              className="text-xs px-2 py-0.5 rounded bg-red-600/70 hover:bg-red-500/70 text-white disabled:opacity-40 transition-colors"
+                            >
+                              {mosCmd === "charge-off" ? "..." : "OFF"}
+                            </button>
+                          </div>
+                        )}
                       </div>
-                    ))}
+                    </div>
+                    {/* Discharge MOS */}
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm text-gray-400">Розрядний MOS</span>
+                      <div className="flex items-center gap-2">
+                        <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${
+                          bmsData.dischargeMos
+                            ? "bg-green-500/20 text-green-400 border-green-500/30"
+                            : "bg-red-500/20 text-red-400 border-red-500/30"
+                        }`}>
+                          {bmsData.dischargeMos ? "Увімк." : "Вимк."}
+                        </span>
+                        {isJbd && (
+                          <div className="flex gap-1">
+                            <button
+                              onClick={() => sendMosControl("discharge", true)}
+                              disabled={mosCmd !== null}
+                              className="text-xs px-2 py-0.5 rounded bg-green-600/70 hover:bg-green-500/70 text-white disabled:opacity-40 transition-colors"
+                            >
+                              {mosCmd === "discharge-on" ? "..." : "ON"}
+                            </button>
+                            <button
+                              onClick={() => sendMosControl("discharge", false)}
+                              disabled={mosCmd !== null}
+                              className="text-xs px-2 py-0.5 rounded bg-red-600/70 hover:bg-red-500/70 text-white disabled:opacity-40 transition-colors"
+                            >
+                              {mosCmd === "discharge-off" ? "..." : "OFF"}
+                            </button>
+                          </div>
+                        )}
+                      </div>
+                    </div>
+                    {/* Balancing */}
+                    <div className="flex items-center justify-between">
+                      <span className="text-sm text-gray-400">Балансування</span>
+                      <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${
+                        bmsData.balancing
+                          ? "bg-green-500/20 text-green-400 border-green-500/30"
+                          : "bg-red-500/20 text-red-400 border-red-500/30"
+                      }`}>
+                        {bmsData.balancing ? "Активне" : "Вимк."}
+                      </span>
+                    </div>
                   </div>
+                  {!isJbd && (
+                    <p className="text-xs text-gray-600 mt-2">Керування MOS доступне лише для JBD BMS</p>
+                  )}
                 </div>
               </div>
+
+              {/* Device info (JBD 0x05) */}
+              {isJbd && (bmsData.hwVersion || bmsData.deviceName) && (
+                <div className="bg-gray-900 border border-gray-800 rounded-xl p-4">
+                  <h3 className="text-sm font-semibold text-gray-300 mb-3">Інформація про пристрій</h3>
+                  <div className="grid grid-cols-2 md:grid-cols-3 gap-3 text-sm">
+                    {bmsData.deviceName && (
+                      <div>
+                        <p className="text-xs text-gray-500">Назва</p>
+                        <p className="text-gray-200 font-mono">{bmsData.deviceName}</p>
+                      </div>
+                    )}
+                    {bmsData.hwVersion && (
+                      <div>
+                        <p className="text-xs text-gray-500">Версія HW</p>
+                        <p className="text-gray-200 font-mono">{bmsData.hwVersion}</p>
+                      </div>
+                    )}
+                    {bmsData.swVersion && (
+                      <div>
+                        <p className="text-xs text-gray-500">Версія SW</p>
+                        <p className="text-gray-200 font-mono">{bmsData.swVersion}</p>
+                      </div>
+                    )}
+                  </div>
+                </div>
+              )}
 
               {/* Cell voltages */}
               {bmsData.cellVoltages.length > 0 && (
@@ -864,6 +1182,123 @@ export default function BlePage() {
                 </div>
               )}
             </>
+          )}
+
+          {/* EEPROM Panel (JBD only) */}
+          {showEeprom && isJbd && (
+            <div className="bg-gray-900 border border-orange-500/30 rounded-xl p-4">
+              <div className="flex items-center justify-between mb-4">
+                <div>
+                  <h3 className="text-sm font-semibold text-orange-300">EEPROM — Параметри захисту JBD BMS</h3>
+                  <p className="text-xs text-gray-500 mt-0.5">Читання та запис налаштувань захисту через команди 0xE1/0xE2</p>
+                </div>
+                <button
+                  onClick={loadAllEeprom}
+                  disabled={eepromLoading}
+                  className="text-xs px-3 py-1.5 rounded-lg bg-orange-600/70 hover:bg-orange-500/70 text-white disabled:opacity-50 transition-colors flex items-center gap-1.5"
+                >
+                  {eepromLoading ? (
+                    <>
+                      <svg className="w-3 h-3 animate-spin" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15" />
+                      </svg>
+                      Читання...
+                    </>
+                  ) : "Читати всі"}
+                </button>
+              </div>
+
+              <div className="overflow-x-auto">
+                <table className="w-full text-xs">
+                  <thead>
+                    <tr className="text-gray-500 border-b border-gray-800">
+                      <th className="text-left py-1.5 pr-3">Адреса</th>
+                      <th className="text-left py-1.5 pr-3">Параметр</th>
+                      <th className="text-right py-1.5 pr-3">Значення</th>
+                      <th className="text-right py-1.5">Дії</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {JBD_EEPROM_PARAMS.map((param) => {
+                      const val = eepromValues[param.addr];
+                      const isEditing = eepromWriteAddr === param.addr;
+                      return (
+                        <tr key={param.addr} className="border-b border-gray-800/50 hover:bg-gray-800/30">
+                          <td className="py-1.5 pr-3 font-mono text-gray-500">0x{param.addr.toString(16).toUpperCase().padStart(2, "0")}</td>
+                          <td className="py-1.5 pr-3 text-gray-300">{param.name}</td>
+                          <td className="py-1.5 pr-3 text-right font-mono">
+                            {val ? (
+                              <span className="text-green-300">
+                                {val.raw} <span className="text-gray-500">{param.unit}</span>
+                              </span>
+                            ) : (
+                              <span className="text-gray-600">—</span>
+                            )}
+                          </td>
+                          <td className="py-1.5 text-right">
+                            {isEditing ? (
+                              <div className="flex items-center gap-1 justify-end">
+                                <input
+                                  type="number"
+                                  value={eepromWriteVal}
+                                  onChange={e => setEepromWriteVal(e.target.value)}
+                                  className="w-20 bg-gray-800 border border-orange-500/50 rounded px-1.5 py-0.5 text-xs text-gray-200 font-mono"
+                                  placeholder="значення"
+                                  autoFocus
+                                />
+                                <button
+                                  onClick={() => {
+                                    const n = parseInt(eepromWriteVal);
+                                    if (!isNaN(n)) writeEepromParam(param.addr, n);
+                                  }}
+                                  className="text-xs px-1.5 py-0.5 rounded bg-orange-600/70 hover:bg-orange-500/70 text-white"
+                                >
+                                  ✓
+                                </button>
+                                <button
+                                  onClick={() => { setEepromWriteAddr(null); setEepromWriteVal(""); }}
+                                  className="text-xs px-1.5 py-0.5 rounded bg-gray-700 hover:bg-gray-600 text-gray-300"
+                                >
+                                  ✕
+                                </button>
+                              </div>
+                            ) : (
+                              <div className="flex items-center gap-1 justify-end">
+                                <button
+                                  onClick={() => readEepromParam(param.addr).then(v => {
+                                    if (v) setEepromValues(prev => ({ ...prev, [param.addr]: v }));
+                                  })}
+                                  className="text-xs px-1.5 py-0.5 rounded bg-gray-700 hover:bg-gray-600 text-gray-300"
+                                  title="Читати"
+                                >
+                                  ↓
+                                </button>
+                                <button
+                                  onClick={() => {
+                                    setEepromWriteAddr(param.addr);
+                                    setEepromWriteVal(val ? val.raw.toString() : "");
+                                  }}
+                                  className="text-xs px-1.5 py-0.5 rounded bg-orange-700/60 hover:bg-orange-600/60 text-orange-300"
+                                  title="Записати"
+                                >
+                                  ✎
+                                </button>
+                              </div>
+                            )}
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+
+              <div className="mt-3 p-2 bg-yellow-500/10 border border-yellow-500/20 rounded-lg">
+                <p className="text-xs text-yellow-400">
+                  ⚠️ Зміна параметрів EEPROM може вплинути на захист батареї. Змінюйте лише якщо розумієте наслідки.
+                </p>
+              </div>
+            </div>
           )}
 
           {/* Raw HEX debug panel */}
