@@ -229,13 +229,33 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       // byte 18: version
       soc = buf[i + 4 + 19];                               // SOC %
       // bytes 20-21: MOSFET status (charge/discharge)
-      // Based on logs: byte 20 = charge (0x00=OFF, 0x01=ON), byte 21 = discharge (0xAA=OFF, 0x55=ON)
+      // Try multiple possible interpretations based on different JBD firmware versions
       const chargeByte = buf[i + 4 + 20];
       const dischargeByte = buf[i + 4 + 21];
-      chargeMos = chargeByte === 0x01;
-      dischargeMos = dischargeByte === 0x55;
-      // DEBUG: Log MOSFET status
-      console.warn(`[JBD] MOSFET bytes: charge=0x${chargeByte.toString(16).padStart(2, '0')}, discharge=0x${dischargeByte.toString(16).padStart(2, '0')} → Charge: ${chargeMos ? 'ON' : 'OFF'}, Discharge: ${dischargeMos ? 'ON' : 'OFF'}`);
+      
+      // DEBUG: Log full frame around MOSFET bytes to understand structure
+      const frameSlice = buf.slice(i, Math.min(i + 40, buf.length));
+      console.warn(`[JBD] Full CMD 3 frame (first 40 bytes): ${toHex(frameSlice)}`);
+      console.warn(`[JBD] Frame length=${len}, parsing bytes at offset 20,21: chargeByte=0x${chargeByte.toString(16).padStart(2, '0')}, dischargeByte=0x${dischargeByte.toString(16).padStart(2, '0')}`);
+      
+      // Interpretation 1: Original (0x01=ON for charge, 0x55=ON for discharge)
+      const chargeMosV1 = chargeByte === 0x01;
+      const dischargeMosV1 = dischargeByte === 0x55;
+      
+      // Interpretation 2: Bitwise (bit 0 = discharge, bit 1 = charge, 1=ON)
+      const combinedByte = (dischargeByte << 8) | chargeByte;
+      const chargeMosV2 = (combinedByte & 0x0002) !== 0;
+      const dischargeMosV2 = (combinedByte & 0x0001) !== 0;
+      
+      // Interpretation 3: Inverted (0x00=ON, non-zero=OFF)
+      const chargeMosV3 = chargeByte === 0x00;
+      const dischargeMosV3 = dischargeByte === 0x00;
+      
+      console.warn(`[JBD] MOSFET interpretations: V1(charge=${chargeMosV1},discharge=${dischargeMosV1}) V2(charge=${chargeMosV2},discharge=${dischargeMosV2}) V3(charge=${chargeMosV3},discharge=${dischargeMosV3})`);
+      
+      // Use Interpretation 1 as default (original)
+      chargeMos = chargeMosV1;
+      dischargeMos = dischargeMosV1;
       // byte 21: cell count
       const numTemps = buf[i + 4 + 22];
       for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
