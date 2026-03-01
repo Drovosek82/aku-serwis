@@ -35,11 +35,32 @@ export default function RootLayout({
         <script
           dangerouslySetInnerHTML={{
             __html: `
+              // Clear all storage to prevent cached data
+              try {
+                localStorage.clear();
+                sessionStorage.clear();
+              } catch(e) {}
+              
+              // Add random nocache param to all links
+              document.addEventListener('click', function(e) {
+                const a = e.target.closest('a');
+                if (a && a.href && !a.href.includes('nocache=')) {
+                  const sep = a.href.includes('?') ? '&' : '?';
+                  a.href = a.href + sep + 'nocache=' + Date.now();
+                }
+              });
+              
+              // Unregister service workers
               if ('serviceWorker' in navigator) {
                 navigator.serviceWorker.getRegistrations().then(registrations => {
                   registrations.forEach(reg => reg.unregister());
                 });
               }
+              
+              // Hard reload function (exposed globally)
+              window.hardReload = function() {
+                location.reload(true);
+              };
             `,
           }}
         />
