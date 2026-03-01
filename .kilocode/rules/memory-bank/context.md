@@ -53,7 +53,8 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 - [x] Cleaned up unused variables and commented code from ble/page.tsx
 - [x] Added EEPROM locked state detection (status 0x80 returns error "LOCKED")
 - [x] Renamed Factory button to "Unlock/Edit", added Save button for EEPROM changes
-- [x] Fixed MOSFET status byte position from index 20 to index 25 per JBD protocol
+- [x] Fixed MOSFET status byte position from index 20 to index 25
+- [x] Fixed JBD 0x03 parser byte positions per protocol spec (corrected all DATA indices) per JBD protocol
 - [x] Fixed MOSFET status flickering by adding hysteresis stabilization (3-reading history, status changes only when stable)
 - [x] Removed all console.log/console.warn debug statements from ble/page.tsx
 - [x] Cleaned up unused variables and commented code from ble/page.tsx
