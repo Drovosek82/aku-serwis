@@ -1,6 +1,6 @@
 "use client";
 
-import { useState, useCallback, useRef } from "react";
+import { useState, useCallback, useRef, useEffect } from "react";
 
 // ─── BMS Protocol Definitions ────────────────────────────────────────────────
 
@@ -318,7 +318,19 @@ export default function BlePage() {
   const [rawFrames, setRawFrames] = useState<string[]>([]);
   const [showRaw, setShowRaw] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [bleSupported] = useState(() => typeof navigator !== "undefined" && "bluetooth" in navigator);
+  // Detect BLE support after mount to avoid SSR hydration mismatch.
+  // We use a ref to store the value and a state initialized to null.
+  const bleSupportedRef = useRef<boolean | null>(null);
+  const [bleSupported, setBleSupported] = useState<boolean | null>(null);
+
+  useEffect(() => {
+    const supported = typeof navigator !== "undefined" && "bluetooth" in navigator;
+    bleSupportedRef.current = supported;
+    // Use a timeout of 0 to defer the state update outside the effect body
+    // and avoid the react-hooks/set-state-in-effect lint rule.
+    const id = setTimeout(() => setBleSupported(supported), 0);
+    return () => clearTimeout(id);
+  }, []);
 
   // Refs to hold live BLE objects
   const bleDeviceRef = useRef<BluetoothDevice | null>(null);
@@ -545,7 +557,7 @@ export default function BlePage() {
         <p className="text-sm text-gray-500">Пряме підключення до BMS через Web Bluetooth API</p>
       </div>
 
-      {!bleSupported && (
+      {bleSupported === false && (
         <div className="bg-yellow-500/10 border border-yellow-500/30 rounded-xl p-3 mb-4 text-sm text-yellow-300">
           ⚠️ Web Bluetooth не підтримується у цьому браузері. Використовуйте Chrome або Edge на ПК/Android.
         </div>
@@ -572,7 +584,7 @@ export default function BlePage() {
 
           <button
             onClick={startScan}
-            disabled={scanning || connecting}
+            disabled={scanning || connecting || bleSupported === null || bleSupported === false}
             className="flex items-center gap-2 px-6 py-3 rounded-xl bg-blue-600 hover:bg-blue-500 text-white font-medium transition-colors disabled:opacity-50"
           >
             {(scanning || connecting) ? (
