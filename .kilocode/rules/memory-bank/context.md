@@ -26,11 +26,10 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 
 ## Current Focus
 
-The template is ready. Next steps depend on user requirements:
-
-1. What type of application to build
-2. What features are needed
-3. Design/branding preferences
+BMS Monitor app is built and deployed. The app has 3 pages:
+1. Dashboard - aggregated ESP32 bridge data with auto-refresh
+2. BLE Scanner - direct BMS connection via Web Bluetooth API
+3. Settings - ESP32 firmware code generator for Arduino IDE
 
 ## Quick Start Guide
 
