@@ -111,7 +111,7 @@ function jbdChecksum(data: Uint8Array): number {
 }
 
 // Build JBD write command with checksum
-// Frame: DD 5A [CMD] [LEN] [DATA...] [CHKSUM_H] [CHKSUM_L] 77
+// Frame: DD A5 [CMD] [LEN] [DATA...] [CHKSUM_H] [CHKSUM_L] 77
 function buildJbdWriteCmd(cmd: number, data: Uint8Array): Uint8Array {
   const payload = new Uint8Array(data.length + 2);
   payload[0] = cmd;
@@ -121,7 +121,7 @@ function buildJbdWriteCmd(cmd: number, data: Uint8Array): Uint8Array {
   const chk = jbdChecksum(payload.slice(0, 2 + data.length));
   const frame = new Uint8Array(4 + data.length + 3);
   frame[0] = 0xdd;
-  frame[1] = 0x5a;
+  frame[1] = 0xa5;
   frame[2] = cmd;
   frame[3] = data.length;
   frame.set(data, 4);
@@ -692,7 +692,7 @@ export default function BlePage() {
 
   // ─── MOS Control (JBD only) ───────────────────────────────────────────────
   // JBD MOS control via EEPROM write command
-  // Format: DD 5A E2 04 [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHK_H] [CHK_L] 77
+  // Format: DD A5 E2 04 [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHK_H] [CHK_L] 77
   // For charge MOS: addr 0x0001, discharge MOS: addr 0x0002
   // Value: 0x0001 = ON, 0x0000 = OFF
   const sendMosControl = useCallback(async (type: "charge" | "discharge", enable: boolean) => {
@@ -713,7 +713,7 @@ export default function BlePage() {
     // DEBUG: Log MOSFET command details
     console.log(`[MOSFET] ${type} ${enable ? "ON" : "OFF"}: addr=0x${addr.toString(16).padStart(4, '0')}, val=0x${val.toString(16).padStart(4, '0')}`);
     
-    // Build: DD 5A E2 04 ADDR_H ADDR_L VAL_H VAL_L [CHK_H] [CHK_L] 77
+    // Build: DD A5 E2 04 ADDR_H ADDR_L VAL_H VAL_L [CHK_H] [CHK_L] 77
     const frame = buildJbdWriteCmd(0xe2, new Uint8Array([addrH, addrL, valH, valL]));
     
     // DEBUG: Log the actual command being sent
