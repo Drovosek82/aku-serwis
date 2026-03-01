@@ -581,6 +581,22 @@ export default function BlePage() {
   const [eepromWriteAddr, setEepromWriteAddr] = useState<number | null>(null);
   const [eepromWriteVal, setEepromWriteVal] = useState("");
   const [mosCmd, setMosCmd] = useState<string | null>(null);
+  
+  // Stabilized MOSFET status to prevent flickering
+  const [stableMosStatus, setStableMosStatus] = useState({
+    chargeMos: true,
+    dischargeMos: true,
+  });
+  const stableMosStatusRef = useRef(stableMosStatus);
+  const mosStatusHistoryRef = useRef<{ charge: boolean[]; discharge: boolean[] }>({
+    charge: [],
+    discharge: [],
+  });
+  
+  // Sync stableMosStatusRef with state
+  useEffect(() => {
+    stableMosStatusRef.current = stableMosStatus;
+  }, [stableMosStatus]);
 
   // Detect BLE support after mount to avoid SSR hydration mismatch.
   // We use a ref to store the value and a state initialized to null.
@@ -613,6 +629,38 @@ export default function BlePage() {
   useEffect(() => {
     bmsDataRef.current = bmsData;
   }, [bmsData]);
+
+  // Stabilize MOSFET status to prevent flickering
+  // Status only changes if the new value is stable for 3 consecutive readings
+  useEffect(() => {
+    const data = bmsDataRef.current;
+    if (!data) return;
+
+    const history = mosStatusHistoryRef.current;
+    history.charge.push(data.chargeMos);
+    history.discharge.push(data.dischargeMos);
+
+    // Keep only last 3 values
+    if (history.charge.length > 3) history.charge.shift();
+    if (history.discharge.length > 3) history.discharge.shift();
+
+    const currentStable = stableMosStatusRef.current;
+
+    // Update stable status only if all 3 values are the same
+    if (history.charge.length === 3) {
+      const allChargeSame = history.charge.every(v => v === history.charge[0]);
+      if (allChargeSame && currentStable.chargeMos !== history.charge[0]) {
+        setStableMosStatus(prev => ({ ...prev, chargeMos: history.charge[0] }));
+      }
+    }
+
+    if (history.discharge.length === 3) {
+      const allDischargeSame = history.discharge.every(v => v === history.discharge[0]);
+      if (allDischargeSame && currentStable.dischargeMos !== history.discharge[0]) {
+        setStableMosStatus(prev => ({ ...prev, dischargeMos: history.discharge[0] }));
+      }
+    }
+  }, [bmsData?.chargeMos, bmsData?.dischargeMos]);
 
   // Accumulate incoming BLE notification chunks and try to parse
   const handleNotification = useCallback((event: Event) => {
@@ -984,6 +1032,8 @@ export default function BlePage() {
       device.addEventListener("gattserverdisconnected", () => {
         setConnected(null);
         setBmsData(null);
+        mosStatusHistoryRef.current = { charge: [], discharge: [] };
+        setStableMosStatus({ chargeMos: true, dischargeMos: true });
         setAutoRead(false);
         setEepromValues({});
         if (intervalRef.current) clearInterval(intervalRef.current);
@@ -1028,6 +1078,8 @@ export default function BlePage() {
     setRawFrames([]);
     setEepromValues({});
     setShowEeprom(false);
+    mosStatusHistoryRef.current = { charge: [], discharge: [] };
+    setStableMosStatus({ chargeMos: true, dischargeMos: true });
   }, [handleNotification]);
 
   const requestData = useCallback(async () => {
@@ -1222,12 +1274,12 @@ export default function BlePage() {
                     <div className="flex items-center justify-between">
                       <span className="text-sm text-gray-400">Зарядний MOS</span>
                       <div className="flex items-center gap-2">
-                        <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${
-                          bmsData.chargeMos
+                        <span className={`text-xs px-2 py-0.5 rounded-full border font-medium transition-all duration-300 ${
+                          stableMosStatus.chargeMos
                             ? "bg-green-500/20 text-green-400 border-green-500/30"
                             : "bg-red-500/20 text-red-400 border-red-500/30"
                         }`}>
-                          {bmsData.chargeMos ? "Увімк." : "Вимк."}
+                          {stableMosStatus.chargeMos ? "Увімк." : "Вимк."}
                         </span>
                         {isJbd && (
                           <div className="flex gap-1">
@@ -1253,12 +1305,12 @@ export default function BlePage() {
                     <div className="flex items-center justify-between">
                       <span className="text-sm text-gray-400">Розрядний MOS</span>
                       <div className="flex items-center gap-2">
-                        <span className={`text-xs px-2 py-0.5 rounded-full border font-medium ${
-                          bmsData.dischargeMos
+                        <span className={`text-xs px-2 py-0.5 rounded-full border font-medium transition-all duration-300 ${
+                          stableMosStatus.dischargeMos
                             ? "bg-green-500/20 text-green-400 border-green-500/30"
                             : "bg-red-500/20 text-red-400 border-red-500/30"
                         }`}>
-                          {bmsData.dischargeMos ? "Увімк." : "Вимк."}
+                          {stableMosStatus.dischargeMos ? "Увімк." : "Вимк."}
                         </span>
                         {isJbd && (
                           <div className="flex gap-1">
