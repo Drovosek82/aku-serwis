@@ -177,7 +177,7 @@ export default function DashboardPage() {
   const [bridges, setBridges] = useState<BridgeData[]>(INITIAL_BRIDGES);
   const [serverUrl, setServerUrl] = useState("http://192.168.1.100:8080");
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [lastUpdate, setLastUpdate] = useState(new Date());
+  const [lastUpdate, setLastUpdate] = useState<Date | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [now, setNow] = useState(() => Date.now());
 
@@ -221,7 +221,7 @@ export default function DashboardPage() {
         <div>
           <h1 className="text-2xl font-bold text-gray-100">Дашборд мостів</h1>
           <p className="text-sm text-gray-500">
-            Оновлено: {lastUpdate.toLocaleTimeString("uk-UA")}
+            Оновлено: {lastUpdate?.toLocaleTimeString("uk-UA") ?? "—"}
           </p>
         </div>
         <div className="flex items-center gap-2">
