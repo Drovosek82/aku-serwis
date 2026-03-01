@@ -181,8 +181,9 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       // byte 18: version
       soc = buf[i + 4 + 19];                               // SOC %
       const mosBits = buf[i + 4 + 20];
-      chargeMos = (mosBits & 0x01) !== 0;
-      dischargeMos = (mosBits & 0x02) !== 0;
+      // Bit0=Discharge (1=Blocked), Bit1=Charge (1=Blocked)
+      chargeMos = (mosBits & 0x02) !== 0;
+      dischargeMos = (mosBits & 0x01) !== 0;
       // byte 21: cell count
       const numTemps = buf[i + 4 + 22];
       for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
@@ -388,8 +389,9 @@ function parseDALY(buf: Uint8Array): Partial<BmsData> | null {
     } else if (cmd === 0x97 && len >= 8) {
       balancing = data.getUint16(0, false) !== 0 || data.getUint16(2, false) !== 0;
     } else if (cmd === 0x98 && len >= 8) {
-      chargeMos = (buf[i + 4] & 0x01) !== 0;
-      dischargeMos = (buf[i + 4] & 0x02) !== 0;
+      // Bit0=Discharge (1=Blocked), Bit1=Charge (1=Blocked)
+      chargeMos = (buf[i + 4] & 0x02) !== 0;
+      dischargeMos = (buf[i + 4] & 0x01) !== 0;
       cycles = data.getUint16(1, false);
     }
   }
@@ -703,19 +705,18 @@ export default function BlePage() {
     }
     setMosCmd(`${type}-${enable ? "on" : "off"}`);
     
-    // Use EEPROM write command format (DD 5A E2)
-    const addr = type === "charge" ? 0x0001 : 0x0002;
-    const val = enable ? 0x0001 : 0x0000;
-    const addrH = (addr >> 8) & 0xff;
-    const addrL = addr & 0xff;
-    const valH = (val >> 8) & 0xff;
-    const valL = val & 0xff;
+    // JBD MOSFET control: DD 5A E1 02 [00] [MASK] [CHK_H] [CHK_L] 77
+    // MASK: Bit0=Discharge (1=Disable), Bit1=Charge (1=Disable)
+    // 0x00 = both enabled, 0x01 = disable discharge, 0x02 = disable charge
+    const mask = type === "charge" 
+      ? (enable ? 0x00 : 0x02)  // charge: enable=0x00, disable=0x02 (bit1)
+      : (enable ? 0x00 : 0x01); // discharge: enable=0x00, disable=0x01 (bit0)
+    
+    // Build: DD 5A E1 02 00 MASK [CHK_H] [CHK_L] 77
+    const frame = buildJbdWriteCmd(0xe1, new Uint8Array([0x00, mask]));
     
     // DEBUG: Log MOSFET command details
-    console.log(`[MOSFET] ${type} ${enable ? "ON" : "OFF"}: addr=0x${addr.toString(16).padStart(4, '0')}, val=0x${val.toString(16).padStart(4, '0')}`);
-    
-    // Build: DD A5 E2 04 ADDR_H ADDR_L VAL_H VAL_L [CHK_H] [CHK_L] 77
-    const frame = buildJbdWriteCmd(0xe2, new Uint8Array([addrH, addrL, valH, valL]));
+    console.log(`[MOSFET] ${type} ${enable ? "ON" : "OFF"}: mask=0x${mask.toString(16).padStart(2, '0')}`);
     
     // DEBUG: Log the actual command being sent
     const frameHex = toHex(frame);
