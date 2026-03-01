@@ -41,9 +41,15 @@ const BMS_PROFILES = {
 type BmsType = keyof typeof BMS_PROFILES;
 
 // ─── JBD EEPROM Parameter Definitions ────────────────────────────────────────
-// JBD EEPROM registers (read via 0xE1, write via 0xE2)
+// JBD EEPROM registers (read via DD A5 [Addr] 00, write via DD 5A [Addr] 02)
+// Protocol per agent instructions:
+//   Read:  DD A5 [Addr] 00 [CH] [CL] 77
+//   Resp:  DD [Addr] 00 02 [D1] [D2] [CH] [CL] 77
+//   Write: DD 5A [Addr] 02 [D1] [D2] [CH] [CL] 77
+//   Unlock: DD 5A 00 02 56 78 FF 30 77 (Factory Mode)
+//   Commit: DD 5A 01 02 28 28 FF AD 77 (Save to Flash)
 // Full register map from 0x10 to 0xAA as per JBD documentation
-// Format: { addr, name, unit, scale, signed, category }
+// Format: { addr, name, unit, scale, signed, bytes, category }
 interface EepromParam {
   addr: number;
   name: string;
@@ -290,26 +296,26 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
 }
 
 function parseJBDEeprom(buf: Uint8Array): EepromValue | null {
-  // EEPROM read response: DD E1 00 [LEN] [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHKSUM_H] [CHKSUM_L] 77
-  // Try to find complete frame - need at least 11 bytes
-  if (buf.length < 11) return null;
+  // EEPROM read response (new protocol): DD [Addr] 00 [Length] [D1] [D2] [CH] [CL] 77
+  // Example: DD 10 00 02 [D1] [D2] [CH] [CL] 77 for register 0x10
+  // Try to find complete frame - need at least 9 bytes
+  if (buf.length < 9) return null;
   
   let i = 0;
   while (i < buf.length - 4) {
     if (buf[i] !== 0xdd) { i++; continue; }
-    const cmd = buf[i + 1];
+    const addr = buf[i + 1];
     const status = buf[i + 2];
     const len = buf[i + 3];
-    if (cmd !== 0xe1 || status !== 0x00) { i++; continue; }
-    // Check if we have complete frame: DD E1 00 LEN DATA[len] CHK1 CHK2 77
+    if (status !== 0x00) { i++; continue; }
+    // Check if we have complete frame: DD ADDR 00 LEN DATA[len] CHK1 CHK2 77
     if (i + 4 + len + 3 > buf.length) {
       // Incomplete frame - return null but don't clear buffer
       return null;
     }
     if (buf[i + 4 + len + 2] !== 0x77) { i++; continue; }
-    if (len >= 4) {
-      const addr = (buf[i + 4] << 8) | buf[i + 5];
-      const raw = (buf[i + 6] << 8) | buf[i + 7];
+    if (len === 2) {
+      const raw = (buf[i + 4] << 8) | buf[i + 5];
       return { addr, raw, display: raw.toString() };
     }
     i++;
@@ -864,8 +870,10 @@ export default function BlePage() {
   }, [writeCmd]);
 
   // ─── Factory Mode & Save/Exit (JBD EEPROM) ─────────────────────────────────
-  // Factory Mode activation: DD 5A 00 02 56 78 FF 30 77
-  // This unlocks EEPROM write operations
+  // Per agent instructions:
+  // Step 1 (Unlock):  DD 5A 00 02 56 78 FF 30 77 - Enter Factory Mode for EEPROM write
+  // Step 2 (Write):   DD 5A [Addr] 02 [D1] [D2] [CH] [CL] 77 - Write parameter to RAM
+  // Step 3 (Commit):  DD 5A 01 02 28 28 FF AD 77 - Save RAM to Flash (BMS reboots)
   const enterFactoryMode = useCallback(async () => {
     if (bmsTypeRef.current !== "JBD") {
       setError("Factory Mode доступний лише для JBD BMS");
@@ -877,8 +885,8 @@ export default function BlePage() {
     setTimeout(() => setMosCmd(null), 2000);
   }, [writeCmd]);
 
-  // Save & Exit: DD 5A 01 02 28 28 FF AD 77
-  // This commits EEPROM changes and exits factory mode
+  // Save & Exit (Commit to Flash): DD 5A 01 02 28 28 FF AD 77
+  // This commits EEPROM changes from RAM to Flash and reboots BMS
   const saveAndExit = useCallback(async () => {
     if (bmsTypeRef.current !== "JBD") {
       setError("Збереження доступне лише для JBD BMS");
@@ -891,18 +899,20 @@ export default function BlePage() {
   }, [writeCmd]);
 
   // ─── EEPROM Read/Write (JBD only) ─────────────────────────────────────────
-  // JBD EEPROM read: DD A5 E1 04 [ADDR_H] [ADDR_L] 00 02 [CHKSUM_H] [CHKSUM_L] 77
-  // JBD EEPROM write: DD 5A E2 04 [ADDR_H] [ADDR_L] [VAL_H] [VAL_L] [CHKSUM_H] [CHKSUM_L] 77
+  // New protocol per agent instructions:
+  // EEPROM read request:  DD A5 [Addr] 00 [CH] [CL] 77
+  // EEPROM read response: DD [Addr] 00 [Length] [D1] [D2] [CH] [CL] 77
+  // EEPROM write request: DD 5A [Addr] 02 [D1] [D2] [CH] [CL] 77
+  // Unlock (Factory Mode): DD 5A 00 02 56 78 FF 30 77
+  // Commit (Save & Exit):  DD 5A 01 02 28 28 FF AD 77
   // Note: Some EEPROM addresses require Factory Mode to be active first
   const readEepromParam = useCallback(async (addr: number): Promise<EepromValue | null> => {
     if (!writeCharRef.current) return null;
-    // Build read command: DD A5 E1 04 [ADDR_H] [ADDR_L] 00 02 [CHKSUM_H] [CHKSUM_L] 77
-    const addrH = (addr >> 8) & 0xff;
-    const addrL = addr & 0xff;
-    // checksum over: E1 04 ADDR_H ADDR_L 00 02
-    const payload = new Uint8Array([0xe1, 0x04, addrH, addrL, 0x00, 0x02]);
+    // Build read command: DD A5 [Addr] 00 [CH] [CL] 77
+    // checksum = 0x10000 - (A5 + Addr + 00)
+    const payload = new Uint8Array([0xa5, addr, 0x00]);
     const chk = jbdChecksum(payload);
-    const frame = new Uint8Array([0xdd, 0xa5, 0xe1, 0x04, addrH, addrL, 0x00, 0x02, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
+    const frame = new Uint8Array([0xdd, 0xa5, addr, 0x00, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
     
     // Clear any pending response buffer before sending new request
     frameBufferRef.current = new Uint8Array(0);
@@ -941,11 +951,13 @@ export default function BlePage() {
 
   const writeEepromParam = useCallback(async (addr: number, rawVal: number) => {
     if (!writeCharRef.current) return;
-    const addrH = (addr >> 8) & 0xff;
-    const addrL = addr & 0xff;
     const valH = (rawVal >> 8) & 0xff;
     const valL = rawVal & 0xff;
-    const frame = buildJbdWriteCmd(0xe2, new Uint8Array([addrH, addrL, valH, valL]));
+    // Build write command: DD 5A [Addr] 02 [D1] [D2] [CH] [CL] 77
+    // checksum = 0x10000 - (5A + Addr + 02 + D1 + D2)
+    const payload = new Uint8Array([0x5a, addr, 0x02, valH, valL]);
+    const chk = jbdChecksum(payload);
+    const frame = new Uint8Array([0xdd, 0x5a, addr, 0x02, valH, valL, (chk >> 8) & 0xff, chk & 0xff, 0x77]);
     await writeCmd(frame);
     await new Promise(r => setTimeout(r, 300));
     // Re-read to confirm
