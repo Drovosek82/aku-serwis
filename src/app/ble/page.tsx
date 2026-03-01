@@ -222,7 +222,7 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
 
     const data = new DataView(buf.buffer, buf.byteOffset + i + 4, len);
 
-    if (cmd === 0x03 && len >= 23) {
+    if (cmd === 0x03 && len >= 26) {
       // Basic info response - need at least 23 bytes to access all fields including temps
       voltage = data.getUint16(0, false) / 100;           // total voltage in 10mV units
       const rawCurrent = data.getInt16(2, false);
@@ -236,14 +236,16 @@ function parseJBD(buf: Uint8Array): Partial<BmsData> | null {
       const protection = data.getUint16(16, false);
       // byte 18: version
       soc = data.getUint8(19);                             // SOC %
-      // byte 20: MOSFET status - bit 0 = Discharge, bit 1 = Charge
-      const fetByte = data.getUint8(20);
+      // byte 26 (index 25): MOSFET status - bit 0 = Discharge, bit 1 = Charge
+      // 0x00 = both disabled, 0x01 = discharge only, 0x02 = charge only, 0x03 = both enabled
+      const fetByte = data.getUint8(25);
       dischargeMos = (fetByte & 0x01) !== 0;               // bit 0: Discharge enabled
-      chargeMos = (fetByte & 0x02) !== 0;                  // bit 1: Charge enabled
-      // byte 21: cell count
-      const numTemps = data.getUint8(22);
-      for (let t = 0; t < numTemps && i + 4 + 23 + t * 2 + 1 < buf.length; t++) {
-        const rawTemp = data.getUint16(23 + t * 2, false);
+      chargeMos = (fetByte & 0x02) !== 0;                 // bit 1: Charge enabled
+      // byte 25: MOSFET status (index 25)
+      // bytes 26+: temperatures start at index 26
+      const numTemps = data.getUint8(26);
+      for (let t = 0; t < numTemps && i + 4 + 28 + t * 2 + 1 < buf.length; t++) {
+        const rawTemp = data.getUint16(27 + t * 2, false);
         temps.push(parseFloat(((rawTemp - 2731) / 10).toFixed(1)));
       }
       // Check balance bits
