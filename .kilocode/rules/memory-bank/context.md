@@ -27,6 +27,9 @@ The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. I
 - [x] JBD MOS control — ON/OFF buttons for charge and discharge MOSFET (commands 0xE1/0xE2)
 - [x] JBD EEPROM read/write panel — 17 protection parameters, read via 0xE1, write via 0xE2
 - [x] Auto-read interval changed from 3s to 2s for more responsive data display
+- [x] Fixed JBD MOSFET control command format (using DD A5 E1 04 instead of DD 5A E1)
+- [x] Fixed EEPROM reading to handle fragmented responses from BMS
+- [x] Added copy HEX button to RAW debug panel
 
 ## Current Structure
 
