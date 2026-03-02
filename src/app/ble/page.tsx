@@ -1,230 +1,31 @@
 "use client";
 
 import { useState, useEffect, useRef, useCallback } from "react";
-
-// JBD BMS Protocol Commands
-const JBD_COMMANDS = {
-  // Read basic info (0x03)
-  READ_INFO: [0xDD, 0xA5, 0x03, 0xFF, 0x77],
-  // Read cell voltages (0x04)
-  READ_CELLS: [0xDD, 0xA5, 0x04, 0xFF, 0x77],
-  // Read hardware info (0x05)
-  READ_HW_INFO: [0xDD, 0xA5, 0x05, 0xFF, 0x77],
-  // MOSFET control (0xE1)
-  MOSFET_CONTROL: [0xDD, 0xA5, 0xE1, 0xFF, 0x77],
-  // EEPROM read (0xE2)
-  EEPROM_READ: [0xDD, 0xA5, 0xE2, 0xFF, 0x77],
-  // Factory mode entry (for EEPROM write)
-  FACTORY_MODE: [0xDD, 0xA5, 0x00, 0xFF, 0x77],
-};
-
-// Service UUIDs for JBD BMS
-const JBD_SERVICE_UUID = "0000ff00-0000-1000-8000-00805f9b34fb";
-const JBD_CHAR_RX_UUID = "0000ff01-0000-1000-8000-00805f9b34fb";
-const JBD_CHAR_TX_UUID = "0000ff02-0000-1000-8000-00805f9b34fb";
-
-interface BMSData {
-  voltage: number;
-  current: number;
-  soc: number;
-  cycles: number;
-  protectionStatus: string;
-  mosfetStatus: {
-    charge: boolean;
-    discharge: boolean;
-  };
-  cellCount: number;
-  cellVoltages: number[];
-  tempCount: number;
-  temperatures: number[];
-  version: string;
-  deviceName: string;
-}
-
-interface EEPROMData {
-  protectVoltage: number[];
-  overVoltage: number;
-  overDischarge: number;
-  overCurrentCharge: number;
-  overCurrentDischarge: number;
-  tempLimit: number[];
-  capacity: number;
-}
+import {
+  BMS_PROTOCOLS,
+  ALL_SERVICE_UUIDS,
+  findProtocol,
+  parseBMSData,
+  BMSData,
+  BMSModel,
+} from "@/lib/bms-protocols";
 
 export default function BLEPage() {
   const [connected, setConnected] = useState(false);
   const [connecting, setConnecting] = useState(false);
-  const [devices, setDevices] = useState<BluetoothDevice[]>([]);
+  const [selectedProtocol, setSelectedProtocol] = useState<BMSModel | "AUTO">("AUTO");
   const [scanning, setScanning] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [bmsData, setBmsData] = useState<BMSData | null>(null);
-  const [eepromData, setEepromData] = useState<EEPROMData | null>(null);
-  const [showEEPROM, setShowEEPROM] = useState(false);
-  const [eepromLoading, setEepromLoading] = useState(false);
   const [rawData, setRawData] = useState<string>("");
+  const [showRaw, setShowRaw] = useState(false);
+  const [deviceName, setDeviceName] = useState<string>("");
 
   const gattRef = useRef<BluetoothRemoteGATTServer | null>(null);
   const txCharRef = useRef<BluetoothRemoteGATTCharacteristic | null>(null);
   const rxCharRef = useRef<BluetoothRemoteGATTCharacteristic | null>(null);
   const bufferRef = useRef<number[]>([]);
-
-  // Parse JBD BMS data
-  const parseJBDData = useCallback((data: number[]): BMSData | null => {
-    if (!data || data.length < 10) return null;
-
-    try {
-      // Check for response header
-      if (data[0] !== 0xDD) return null;
-
-      const cmd = data[1];
-      const len = data[2];
-
-      // CMD 0x03 - Basic info
-      if (cmd === 0x03 && len > 0) {
-        // Voltage: bytes 3-4 (little endian), unit 0.01V
-        const voltage = ((data[4] << 8) | data[3]) / 100;
-        
-        // Current: bytes 5-6 (little endian), unit 0.01A, signed
-        const currentRaw = (data[6] << 8) | data[5];
-        const current = currentRaw > 32767 ? currentRaw - 65536 : currentRaw;
-        const currentA = current / 100;
-
-        // SOC: byte 7, unit 1%
-        const soc = data[7];
-
-        // Cycles: bytes 8-9
-        const cycles = (data[9] << 8) | data[8];
-
-        // MOSFET status: byte 20 (index from start: 3+len)
-        const mosByte = data[20] || 0;
-        const mosfetStatus = {
-          charge: (mosByte & 0x10) !== 0,  // bit 4 - charge enable
-          discharge: (mosByte & 0x20) !== 0, // bit 5 - discharge enable
-        };
-
-        // Cell count: byte 21
-        const cellCount = data[21] || 0;
-
-        // Cell voltages: bytes 22-... (2 bytes each, unit 0.001V)
-        const cellVoltages: number[] = [];
-        const cellStart = 22;
-        for (let i = 0; i < cellCount && (cellStart + i * 2 + 1) < data.length; i++) {
-          const v = ((data[cellStart + i * 2 + 1] << 8) | data[cellStart + i * 2]) / 1000;
-          cellVoltages.push(v);
-        }
-
-        // Temperature: starts after cells, NTC 10K (3950)
-        // Find NTC count at byte 22 or auto-detect
-        const tempStart = 22 + cellCount * 2;
-        const ntcCount = data[22] || 1;
-        const temperatures: number[] = [];
-        
-        for (let i = 0; i < ntcCount && (tempStart + 1 + i * 2) < data.length; i++) {
-          const tRaw = (data[tempStart + 1 + i * 2] << 8) | data[tempStart + i * 2];
-          if (tRaw > 0 && tRaw < 65535) {
-            // Convert to Celsius: (T_res / (1024 - T_res)) * 3950
-            const temp = (tRaw / (1024 - tRaw)) * 3950;
-            temperatures.push(Math.round(temp - 273));
-          }
-        }
-
-        // Protection status
-        const protectionStatus = data[19] || 0;
-
-        return {
-          voltage,
-          current: currentA,
-          soc,
-          cycles,
-          protectionStatus: `0x${protectionStatus.toString(16).toUpperCase()}`,
-          mosfetStatus,
-          cellCount,
-          cellVoltages,
-          tempCount: temperatures.length,
-          temperatures,
-          version: "",
-          deviceName: "",
-        };
-      }
-
-      // CMD 0x05 - Hardware/Software info
-      if (cmd === 0x05 && len > 0) {
-        // Device name starts at byte 3, length is variable
-        const nameBytes = data.slice(3, 3 + Math.min(len, 16));
-        const deviceName = String.fromCharCode(...nameBytes.filter(b => b > 0));
-        
-        // Version at end of data
-        const version = `v${data[data.length - 3]}.${data[data.length - 2]}.${data[data.length - 1]}`;
-
-        return {
-          voltage: 0,
-          current: 0,
-          soc: 0,
-          cycles: 0,
-          protectionStatus: "",
-          mosfetStatus: { charge: false, discharge: false },
-          cellCount: 0,
-          cellVoltages: [],
-          tempCount: 0,
-          temperatures: [],
-          version,
-          deviceName,
-        };
-      }
-
-      return null;
-    } catch (e) {
-      console.error("Parse error:", e);
-      return null;
-    }
-  }, []);
-
-  // Parse EEPROM data
-  const parseEEPROMData = useCallback((data: number[]): EEPROMData | null => {
-    if (!data || data.length < 30) return null;
-
-    try {
-      // Over-voltage protection (bytes 3-4)
-      const overVoltage = ((data[4] << 8) | data[3]) / 100;
-      // Over-discharge voltage (bytes 5-6)
-      const overDischarge = ((data[6] << 8) | data[5]) / 100;
-      // Over-current charge (bytes 7-8)
-      const overCurrentCharge = ((data[8] << 8) | data[7]) / 10;
-      // Over-current discharge (bytes 9-10)
-      const overCurrentDischarge = ((data[10] << 8) | data[9]) / 10;
-
-      // Temperature limits (bytes 11-12 for charge, 13-14 for discharge)
-      const tempLimit = [
-        ((data[12] << 8) | data[11]) / 10 - 273,
-        ((data[14] << 8) | data[13]) / 10 - 273,
-      ];
-
-      // Capacity (bytes 17-18)
-      const capacity = ((data[18] << 8) | data[17]) / 1000;
-
-      // Protection voltages for each cell (bytes 28-43, 2 bytes each, 8 cells)
-      const protectVoltage: number[] = [];
-      for (let i = 0; i < 8; i++) {
-        const idx = 28 + i * 2;
-        if (idx + 1 < data.length) {
-          protectVoltage.push(((data[idx + 1] << 8) | data[idx]) / 1000);
-        }
-      }
-
-      return {
-        protectVoltage,
-        overVoltage,
-        overDischarge,
-        overCurrentCharge,
-        overCurrentDischarge,
-        tempLimit,
-        capacity,
-      };
-    } catch (e) {
-      console.error("EEPROM parse error:", e);
-      return null;
-    }
-  }, []);
+  const protocolRef = useRef(BMS_PROTOCOLS[0]);
 
   // Handle notifications from BMS
   const handleNotification = useCallback((event: Event) => {
@@ -236,86 +37,103 @@ export default function BLEPage() {
     bufferRef.current = [...bufferRef.current, ...bytes];
 
     // Add to raw display
-    setRawData(prev => {
-      const hex = bytes.map(b => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
+    setRawData((prev) => {
+      const hex = bytes.map((b) => b.toString(16).padStart(2, "0").toUpperCase()).join(" ");
       return prev + hex + "\n";
     });
 
     // Try to parse complete frames
     const buffer = bufferRef.current;
     while (buffer.length >= 4) {
-      // Find frame start
-      const startIdx = buffer.indexOf(0xDD);
+      // Find frame start - different for each BMS
+      let startIdx = -1;
+      
+      // Try to find 0xDD (JBD) or 0x55 (ANT) or 0x01 (DALY)
+      for (let i = 0; i < Math.min(buffer.length, 20); i++) {
+        if (buffer[i] === 0xDD || buffer[i] === 0x55 || buffer[i] === 0x01 || buffer[i] === 0xAA) {
+          startIdx = i;
+          break;
+        }
+      }
+
       if (startIdx === -1) {
         bufferRef.current = [];
         break;
       }
 
-      // Need at least header (4 bytes) to get length
-      if (buffer.length < startIdx + 4) break;
-
-      const cmd = buffer[startIdx + 1];
-      const len = buffer[startIdx + 2];
-
-      // Need full frame
-      if (buffer.length < startIdx + 4 + len) break;
-
-      const frame = buffer.slice(startIdx, startIdx + 4 + len);
-      bufferRef.current = buffer.slice(startIdx + 4 + len);
-
-      // Parse based on command
-      if (cmd === 0x03) {
-        const parsed = parseJBDData(frame);
-        if (parsed) {
-          setBmsData(prev => ({ ...prev!, ...parsed }));
+      // For JBD: header is DD CMD LEN DATA...
+      if (buffer[startIdx] === 0xDD) {
+        if (buffer.length < startIdx + 4) break;
+        
+        const cmd = buffer[startIdx + 1];
+        const len = buffer[startIdx + 2];
+        
+        if (buffer.length < startIdx + 4 + len) break;
+        
+        const frame = buffer.slice(startIdx, startIdx + 4 + len);
+        bufferRef.current = buffer.slice(startIdx + 4 + len);
+        
+        const parsed = parseBMSData(frame, protocolRef.current.model);
+        if (parsed && parsed.voltage > 0) {
+          setBmsData(parsed);
         }
-      } else if (cmd === 0x04) {
-        // Cell voltages
-        if (len > 0 && frame.length >= 4 + len) {
-          const cellCount = len / 2;
-          const cellVoltages: number[] = [];
-          for (let i = 0; i < cellCount; i++) {
-            const v = ((frame[3 + i * 2 + 1] << 8) | frame[3 + i * 2]) / 1000;
-            cellVoltages.push(v);
+      } 
+      // For DALY: header is 01 03 ... or 01 04 ...
+      else if (buffer[startIdx] === 0x01) {
+        // Daly uses different framing - look for next 0x01 or end
+        let frameEnd = buffer.length;
+        for (let i = startIdx + 1; i < buffer.length - 2; i++) {
+          if (buffer[i] === 0x01) {
+            frameEnd = i;
+            break;
           }
-          setBmsData(prev => prev ? ({ ...prev, cellVoltages, cellCount }) : null);
         }
-      } else if (cmd === 0x05) {
-        const parsed = parseJBDData(frame);
-        if (parsed) {
-          setBmsData(prev => prev ? ({ ...prev, version: parsed.version, deviceName: parsed.deviceName }) : null);
-        }
-      } else if (cmd === 0xE1) {
-        // MOSFET status response
-        if (len >= 1) {
-          const mosByte = frame[3];
-          setBmsData(prev => prev ? ({
-            ...prev,
-            mosfetStatus: {
-              charge: (mosByte & 0x10) !== 0,
-              discharge: (mosByte & 0x20) !== 0,
-            }
-          }) : null);
-        }
-      } else if (cmd === 0xE2) {
-        // EEPROM data
-        const parsed = parseEEPROMData(frame);
-        if (parsed) {
-          setEepromData(parsed);
+        
+        const frame = buffer.slice(startIdx, frameEnd);
+        bufferRef.current = buffer.slice(frameEnd);
+        
+        const parsed = parseBMSData(frame, "DALY");
+        if (parsed && parsed.voltage > 0) {
+          setBmsData(parsed);
         }
       }
+      // For JK/ANT: header 0x55 or 0xAA
+      else if (buffer[startIdx] === 0x55 || buffer[startIdx] === 0xAA) {
+        let frameEnd = startIdx + 40; // typical max length
+        if (frameEnd > buffer.length) frameEnd = buffer.length;
+        
+        const frame = buffer.slice(startIdx, frameEnd);
+        bufferRef.current = buffer.slice(frameEnd);
+        
+        const parsed = parseBMSData(frame, "JK");
+        if (!parsed || parsed.voltage === 0) {
+          const antParsed = parseBMSData(frame, "ANT");
+          if (antParsed && antParsed.voltage > 0) {
+            setBmsData(antParsed);
+          }
+        } else {
+          setBmsData(parsed);
+        }
+      }
+      else {
+        bufferRef.current = buffer.slice(startIdx + 1);
+      }
     }
-  }, [parseJBDData, parseEEPROMData]);
+  }, []);
 
   // Send command to BMS
   const sendCommand = useCallback(async (cmd: number[], wait = 100) => {
     if (!txCharRef.current) return;
     
-    const data = new Uint8Array(cmd);
-    await txCharRef.current.writeValue(data);
-    
-    if (wait > 0) {
-      await new Promise(r => setTimeout(r, wait));
+    try {
+      const data = new Uint8Array(cmd);
+      await txCharRef.current.writeValue(data);
+      
+      if (wait > 0) {
+        await new Promise((r) => setTimeout(r, wait));
+      }
+    } catch (e) {
+      console.error("Send command error:", e);
     }
   }, []);
 
@@ -324,17 +142,44 @@ export default function BLEPage() {
     try {
       setConnecting(true);
       setError(null);
+      setDeviceName(device.name || "BMS");
+
+      // Get service UUID from device
+      const services = await device.gatt!.getPrimaryServices();
+      
+      let matchedProtocol = null;
+      
+      // Find matching protocol
+      for (const service of services) {
+        const found = findProtocol(service.uuid);
+        if (found) {
+          matchedProtocol = found;
+          break;
+        }
+      }
+
+      // If auto-detect didn't work, use selected
+      if (!matchedProtocol && selectedProtocol !== "AUTO") {
+        matchedProtocol = BMS_PROTOCOLS.find(p => p.model === selectedProtocol) || BMS_PROTOCOLS[0];
+      }
+
+      if (!matchedProtocol) {
+        // Try each protocol
+        matchedProtocol = BMS_PROTOCOLS[0];
+      }
+
+      protocolRef.current = matchedProtocol;
 
       // Connect to GATT server
       const server = await device.gatt!.connect();
       gattRef.current = server;
 
       // Get primary service
-      const service = await server.getPrimaryService(JBD_SERVICE_UUID);
+      const service = await server.getPrimaryService(matchedProtocol.serviceUUID);
 
       // Get characteristics
-      const txChar = await service.getCharacteristic(JBD_CHAR_TX_UUID);
-      const rxChar = await service.getCharacteristic(JBD_CHAR_RX_UUID);
+      const txChar = await service.getCharacteristic(matchedProtocol.txCharUUID);
+      const rxChar = await service.getCharacteristic(matchedProtocol.rxCharUUID);
 
       txCharRef.current = txChar;
       rxCharRef.current = rxChar;
@@ -346,11 +191,9 @@ export default function BLEPage() {
       setConnected(true);
 
       // Start reading data
-      await sendCommand(JBD_COMMANDS.READ_INFO);
-      await new Promise(r => setTimeout(r, 200));
-      await sendCommand(JBD_COMMANDS.READ_CELLS);
-      await new Promise(r => setTimeout(r, 200));
-      await sendCommand(JBD_COMMANDS.READ_HW_INFO);
+      await sendCommand(matchedProtocol.commands.readInfo);
+      await new Promise((r) => setTimeout(r, 200));
+      await sendCommand(matchedProtocol.commands.readCells);
 
     } catch (err: any) {
       console.error("Connection error:", err);
@@ -358,21 +201,22 @@ export default function BLEPage() {
     } finally {
       setConnecting(false);
     }
-  }, [handleNotification, sendCommand]);
+  }, [handleNotification, sendCommand, selectedProtocol]);
 
   // Scan for devices
   const scan = useCallback(async () => {
     try {
       setScanning(true);
       setError(null);
-      setDevices([]);
 
       const device = await navigator.bluetooth.requestDevice({
-        filters: [{ services: [JBD_SERVICE_UUID] }],
-        optionalServices: [JBD_SERVICE_UUID],
+        filters: [{ services: ALL_SERVICE_UUIDS }],
+        optionalServices: ALL_SERVICE_UUIDS,
       });
 
-      setDevices([device]);
+      if (device) {
+        await connect(device);
+      }
     } catch (err: any) {
       if (err.name !== "NotFoundError") {
         setError(err.message || "Помилка сканування");
@@ -380,40 +224,15 @@ export default function BLEPage() {
     } finally {
       setScanning(false);
     }
-  }, []);
-
-  // Enter service mode and read EEPROM
-  const readEEPROM = useCallback(async () => {
-    if (!connected) return;
-
-    try {
-      setEepromLoading(true);
-      setError(null);
-      setEepromData(null);
-
-      // Enter factory mode
-      await sendCommand(JBD_COMMANDS.FACTORY_MODE, 500);
-      
-      // Read EEPROM
-      await sendCommand(JBD_COMMANDS.EEPROM_READ, 500);
-
-      // Exit factory mode (send again with different params if needed)
-      await sendCommand(JBD_COMMANDS.FACTORY_MODE, 200);
-
-    } catch (err: any) {
-      setError(err.message || "Помилка читання EEPROM");
-    } finally {
-      setEepromLoading(false);
-    }
-  }, [connected, sendCommand]);
+  }, [connect]);
 
   // Refresh data
   const refresh = useCallback(async () => {
     if (!connected) return;
     
     setRawData("");
-    await sendCommand(JBD_COMMANDS.READ_INFO, 200);
-    await sendCommand(JBD_COMMANDS.READ_CELLS, 200);
+    await sendCommand(protocolRef.current.commands.readInfo, 200);
+    await sendCommand(protocolRef.current.commands.readCells, 200);
   }, [connected, sendCommand]);
 
   // Disconnect
@@ -423,7 +242,6 @@ export default function BLEPage() {
     }
     setConnected(false);
     setBmsData(null);
-    setEepromData(null);
     bufferRef.current = [];
     setRawData("");
   }, []);
@@ -433,44 +251,58 @@ export default function BLEPage() {
     if (!connected) return;
 
     const interval = setInterval(() => {
-      sendCommand(JBD_COMMANDS.READ_INFO, 0);
+      sendCommand(protocolRef.current.commands.readInfo, 0);
     }, 2000);
 
     return () => clearInterval(interval);
   }, [connected, sendCommand]);
 
-  // Cleanup - run on unmount
+  // Cleanup on unmount
   useEffect(() => {
     return () => {
       disconnect();
     };
   }, [disconnect]);
 
+  // Calculate cell stats
+  const cellStats = bmsData?.cellVoltages.length ? {
+    min: Math.min(...bmsData.cellVoltages),
+    max: Math.max(...bmsData.cellVoltages),
+    avg: bmsData.cellVoltages.reduce((a, b) => a + b, 0) / bmsData.cellVoltages.length,
+    diff: Math.max(...bmsData.cellVoltages) - Math.min(...bmsData.cellVoltages),
+  } : null;
+
   return (
     <div className="min-h-screen bg-gray-900 text-white pb-20">
       <div className="p-4 max-w-4xl mx-auto pt-20">
-        <h1 className="text-2xl font-bold mb-6 text-green-400">JBD BMS Підключення</h1>
+        <h1 className="text-2xl font-bold mb-6 text-green-400">🔌 Пряме підключення BMS</h1>
 
         {!connected ? (
           <div className="space-y-4">
+            {/* Protocol selector */}
+            <div className="bg-gray-800 rounded-lg p-4">
+              <label className="block text-sm text-gray-400 mb-2">Виберіть тип BMS (або Auto):</label>
+              <select
+                value={selectedProtocol}
+                onChange={(e) => setSelectedProtocol(e.target.value as BMSModel | "AUTO")}
+                className="w-full bg-gray-700 text-white rounded px-3 py-2"
+              >
+                <option value="AUTO">🔍 Auto (автовизначення)</option>
+                {BMS_PROTOCOLS.map((p) => (
+                  <option key={p.model} value={p.model}>
+                    {p.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
             <button
               onClick={scan}
               disabled={scanning}
-              className="w-full bg-green-600 hover:bg-green-700 disabled:bg-gray-600 text-white font-semibold py-3 px-6 rounded-lg transition-colors"
+              className="w-full bg-green-600 hover:bg-green-700 disabled:bg-gray-600 text-white font-semibold py-4 px-6 rounded-lg transition-colors text-lg"
             >
-              {scanning ? "Сканування..." : "🔍 Пошук BMS (Bluetooth)"}
+              {scanning ? "⏳ Сканування..." : "🔍 Пошук BMS (Bluetooth)"}
             </button>
-
-            {devices.map((device, i) => (
-              <button
-                key={i}
-                onClick={() => connect(device)}
-                disabled={connecting}
-                className="w-full bg-gray-800 hover:bg-gray-700 border border-green-500 text-white font-semibold py-3 px-6 rounded-lg transition-colors"
-              >
-                {connecting ? "Підключення..." : `Підключитися до: ${device.name || "BMS"}`}
-              </button>
-            ))}
 
             {error && (
               <div className="bg-red-900/50 border border-red-500 text-red-200 p-4 rounded-lg">
@@ -478,17 +310,27 @@ export default function BLEPage() {
               </div>
             )}
 
-            <div className="text-gray-400 text-sm text-center mt-4">
-              <p>1. Натисніть &quot;Пошук BMS&quot;</p>
-              <p>2. Виберіть ваш JBD BMS пристрій</p>
-              <p>3. Дочекайтеся підключення</p>
+            <div className="bg-gray-800 rounded-lg p-4 text-sm">
+              <h3 className="font-semibold text-gray-300 mb-2">Підтримувані BMS:</h3>
+              <ul className="text-gray-400 space-y-1">
+                <li>• <span className="text-green-400">JBD BMS</span> - найпоширеніші Li-ion BMS</li>
+                <li>• <span className="text-blue-400">JK BMS</span> - JK-Power / Smart BMS</li>
+                <li>• <span className="text-yellow-400">DALY BMS</span> - Daly Electronics</li>
+                <li>• <span className="text-purple-400">ANT BMS</span> - ANT Technology</li>
+              </ul>
+              <p className="mt-3 text-gray-500">
+                Інструкція: Натисніть &quot;Пошук BMS&quot;, виберіть ваш пристрій, дочекайтеся підключення
+              </p>
             </div>
           </div>
         ) : (
           <div className="space-y-4">
             {/* Connection status */}
             <div className="bg-green-900/30 border border-green-500 rounded-lg p-4 flex justify-between items-center">
-              <span className="text-green-400">✅ Підключено до BMS</span>
+              <div>
+                <span className="text-green-400 font-semibold">✅ Підключено</span>
+                <span className="text-gray-400 ml-2">| {deviceName} | {bmsData?.model || "UNKNOWN"}</span>
+              </div>
               <button
                 onClick={disconnect}
                 className="bg-red-600 hover:bg-red-700 text-white px-4 py-2 rounded-lg"
@@ -497,108 +339,144 @@ export default function BLEPage() {
               </button>
             </div>
 
-            {/* Refresh button */}
-            <button
-              onClick={refresh}
-              className="w-full bg-gray-800 hover:bg-gray-700 text-white font-semibold py-2 px-6 rounded-lg"
-            >
-              🔄 Оновити дані
-            </button>
+            {/* Refresh and Raw buttons */}
+            <div className="flex gap-2">
+              <button
+                onClick={refresh}
+                className="flex-1 bg-blue-600 hover:bg-blue-700 text-white font-semibold py-2 px-4 rounded-lg"
+              >
+                🔄 Оновити
+              </button>
+              <button
+                onClick={() => setShowRaw(!showRaw)}
+                className={`flex-1 font-semibold py-2 px-4 rounded-lg ${
+                  showRaw ? "bg-orange-600" : "bg-gray-700 hover:bg-gray-600"
+                }`}
+              >
+                {showRaw ? "📄 Приховати HEX" : "📄 Показати HEX"}
+              </button>
+            </div>
 
-            {/* BMS Data Display */}
             {bmsData && (
-              <div className="space-y-4">
-                {/* Device Info */}
-                {(bmsData.deviceName || bmsData.version) && (
-                  <div className="bg-gray-800 rounded-lg p-4">
-                    <h3 className="text-lg font-semibold mb-2">Інформація про пристрій</h3>
-                    <div className="grid grid-cols-2 gap-2 text-sm">
-                      <span className="text-gray-400">Назва:</span>
-                      <span>{bmsData.deviceName || "-"}</span>
-                      <span className="text-gray-400">Версія:</span>
-                      <span>{bmsData.version || "-"}</span>
+              <>
+                {/* Main metrics */}
+                <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
+                  <div className="bg-gray-800 rounded-lg p-4 text-center">
+                    <div className="text-gray-400 text-xs">Напруга</div>
+                    <div className="text-2xl font-bold text-green-400">
+                      {bmsData.voltage.toFixed(2)} V
                     </div>
                   </div>
-                )}
-
-                {/* Basic Data */}
-                <div className="bg-gray-800 rounded-lg p-4">
-                  <h3 className="text-lg font-semibold mb-2">Основні параметри</h3>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className="bg-gray-700 rounded-lg p-3 text-center">
-                      <div className="text-2xl font-bold text-green-400">{bmsData.voltage.toFixed(2)}V</div>
-                      <div className="text-xs text-gray-400">Напруга</div>
+                  <div className="bg-gray-800 rounded-lg p-4 text-center">
+                    <div className="text-gray-400 text-xs">Струм</div>
+                    <div className={`text-2xl font-bold ${bmsData.current >= 0 ? "text-blue-400" : "text-red-400"}`}>
+                      {bmsData.current.toFixed(2)} A
                     </div>
-                    <div className="bg-gray-700 rounded-lg p-3 text-center">
-                      <div className="text-2xl font-bold text-blue-400">{bmsData.current.toFixed(2)}A</div>
-                      <div className="text-xs text-gray-400">Струм</div>
+                  </div>
+                  <div className="bg-gray-800 rounded-lg p-4 text-center">
+                    <div className="text-gray-400 text-xs">Заряд (SOC)</div>
+                    <div className="text-2xl font-bold text-yellow-400">{bmsData.soc}%</div>
+                    <div className="w-full bg-gray-700 rounded-full h-2 mt-1">
+                      <div
+                        className="bg-yellow-400 h-2 rounded-full"
+                        style={{ width: `${bmsData.soc}%` }}
+                      />
                     </div>
-                    <div className="bg-gray-700 rounded-lg p-3 text-center">
-                      <div className="text-2xl font-bold text-yellow-400">{bmsData.soc}%</div>
-                      <div className="text-xs text-gray-400">Заряд (SOC)</div>
-                    </div>
-                    <div className="bg-gray-700 rounded-lg p-3 text-center">
-                      <div className="text-2xl font-bold text-purple-400">{bmsData.cycles}</div>
-                      <div className="text-xs text-gray-400">Цикли</div>
-                    </div>
+                  </div>
+                  <div className="bg-gray-800 rounded-lg p-4 text-center">
+                    <div className="text-gray-400 text-xs">Цикли</div>
+                    <div className="text-2xl font-bold text-purple-400">{bmsData.cycles}</div>
                   </div>
                 </div>
 
                 {/* MOSFET Status */}
                 <div className="bg-gray-800 rounded-lg p-4">
-                  <h3 className="text-lg font-semibold mb-2">Статус MOSFET</h3>
-                  <div className="grid grid-cols-2 gap-4">
-                    <div className={`rounded-lg p-3 text-center ${bmsData.mosfetStatus.charge ? "bg-green-900" : "bg-red-900"}`}>
-                      <div className="text-xl font-bold">{bmsData.mosfetStatus.charge ? "🔋" : "⛔"}</div>
-                      <div className="text-xs">Заряд: {bmsData.mosfetStatus.charge ? "Вкл" : "Викл"}</div>
+                  <h3 className="font-semibold text-gray-300 mb-3">🔌 MOSFET Статус</h3>
+                  <div className="flex gap-4">
+                    <div className={`flex-1 p-3 rounded-lg text-center ${
+                      bmsData.mosfetStatus.charge ? "bg-green-900/50" : "bg-red-900/50"
+                    }`}>
+                      <div className="text-xs text-gray-400">Зарядка</div>
+                      <div className={`font-bold ${bmsData.mosfetStatus.charge ? "text-green-400" : "text-red-400"}`}>
+                        {bmsData.mosfetStatus.charge ? "✅ УВІМКНЕНО" : "❌ ВИМКНЕНО"}
+                      </div>
                     </div>
-                    <div className={`rounded-lg p-3 text-center ${bmsData.mosfetStatus.discharge ? "bg-green-900" : "bg-red-900"}`}>
-                      <div className="text-xl font-bold">{bmsData.mosfetStatus.discharge ? "⚡" : "⛔"}</div>
-                      <div className="text-xs">Розряд: {bmsData.mosfetStatus.discharge ? "Вкл" : "Викл"}</div>
+                    <div className={`flex-1 p-3 rounded-lg text-center ${
+                      bmsData.mosfetStatus.discharge ? "bg-green-900/50" : "bg-red-900/50"
+                    }`}>
+                      <div className="text-xs text-gray-400">Розрядка</div>
+                      <div className={`font-bold ${bmsData.mosfetStatus.discharge ? "text-green-400" : "text-red-400"}`}>
+                        {bmsData.mosfetStatus.discharge ? "✅ УВІМКНЕНО" : "❌ ВИМКНЕНО"}
+                      </div>
                     </div>
                   </div>
                 </div>
 
                 {/* Cell Voltages */}
                 <div className="bg-gray-800 rounded-lg p-4">
-                  <h3 className="text-lg font-semibold mb-2">Напруга елементів ({bmsData.cellCount}S)</h3>
-                  <div className="grid grid-cols-4 gap-2">
+                  <h3 className="font-semibold text-gray-300 mb-3">
+                    🔋 Напруга елементів ({bmsData.cellCount}S)
+                  </h3>
+                  
+                  {cellStats && (
+                    <div className="grid grid-cols-4 gap-2 mb-4 text-center text-sm">
+                      <div className="bg-gray-700 rounded p-2">
+                        <div className="text-gray-400">MIN</div>
+                        <div className="text-red-400 font-bold">{cellStats.min.toFixed(3)}V</div>
+                      </div>
+                      <div className="bg-gray-700 rounded p-2">
+                        <div className="text-gray-400">MAX</div>
+                        <div className="text-green-400 font-bold">{cellStats.max.toFixed(3)}V</div>
+                      </div>
+                      <div className="bg-gray-700 rounded p-2">
+                        <div className="text-gray-400">СРЕД</div>
+                        <div className="text-blue-400 font-bold">{cellStats.avg.toFixed(3)}V</div>
+                      </div>
+                      <div className="bg-gray-700 rounded p-2">
+                        <div className="text-gray-400">Δ</div>
+                        <div className={`font-bold ${cellStats.diff > 0.1 ? "text-red-400" : "text-green-400"}`}>
+                          {(cellStats.diff * 1000).toFixed(0)}mV
+                        </div>
+                      </div>
+                    </div>
+                  )}
+
+                  <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 gap-2">
                     {bmsData.cellVoltages.map((v, i) => {
-                      const minV = Math.min(...bmsData.cellVoltages);
-                      const maxV = Math.max(...bmsData.cellVoltages);
-                      const diff = maxV - minV;
-                      const isMin = v === minV && diff > 0.1;
-                      const isMax = v === maxV && diff > 0.1;
-                      
+                      const isMin = cellStats && v === cellStats.min;
+                      const isMax = cellStats && v === cellStats.max;
                       return (
                         <div
                           key={i}
-                          className={`rounded-lg p-2 text-center ${
-                            isMin ? "bg-red-900" : isMax ? "bg-yellow-900" : "bg-gray-700"
+                          className={`p-2 rounded text-center ${
+                            isMin ? "bg-red-900/50 border border-red-500" :
+                            isMax ? "bg-green-900/50 border border-green-500" :
+                            "bg-gray-700"
                           }`}
                         >
-                          <div className="text-sm font-bold">{v.toFixed(3)}V</div>
                           <div className="text-xs text-gray-400">#{i + 1}</div>
+                          <div className={`font-bold ${isMin ? "text-red-400" : isMax ? "text-green-400" : "text-white"}`}>
+                            {v.toFixed(3)}V
+                          </div>
                         </div>
                       );
                     })}
                   </div>
-                  {bmsData.cellVoltages.length > 0 && (
-                    <div className="mt-2 text-sm text-gray-400 text-center">
-                      Δ: {(Math.max(...bmsData.cellVoltages) - Math.min(...bmsData.cellVoltages)).toFixed(3)}V
-                    </div>
-                  )}
                 </div>
 
                 {/* Temperatures */}
                 {bmsData.temperatures.length > 0 && (
                   <div className="bg-gray-800 rounded-lg p-4">
-                    <h3 className="text-lg font-semibold mb-2">Температура</h3>
-                    <div className="grid grid-cols-2 gap-2">
+                    <h3 className="font-semibold text-gray-300 mb-3">🌡️ Температура</h3>
+                    <div className="grid grid-cols-2 sm:grid-cols-4 gap-3">
                       {bmsData.temperatures.map((t, i) => (
                         <div key={i} className="bg-gray-700 rounded-lg p-3 text-center">
-                          <div className="text-xl font-bold text-orange-400">{t}°C</div>
-                          <div className="text-xs text-gray-400">Датчик #{i + 1}</div>
+                          <div className="text-xs text-gray-400">Датчик {i + 1}</div>
+                          <div className={`text-xl font-bold ${
+                            t > 50 ? "text-red-400" : t > 40 ? "text-yellow-400" : "text-blue-400"
+                          }`}>
+                            {t}°C
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -606,70 +484,36 @@ export default function BLEPage() {
                 )}
 
                 {/* Protection Status */}
-                {bmsData.protectionStatus && bmsData.protectionStatus !== "0x0" && (
-                  <div className="bg-red-900/50 border border-red-500 rounded-lg p-4">
-                    <h3 className="text-lg font-semibold mb-2 text-red-400">Захист</h3>
-                    <div className="text-center font-mono">{bmsData.protectionStatus}</div>
+                {bmsData.protectionStatus && (
+                  <div className="bg-gray-800 rounded-lg p-4">
+                    <h3 className="font-semibold text-gray-300 mb-2">⚠️ Захист</h3>
+                    <div className="text-orange-400 font-mono">
+                      Статус: {bmsData.protectionStatus || "Норма"}
+                    </div>
                   </div>
                 )}
-              </div>
+              </>
             )}
 
-            {/* EEPROM Button */}
-            <button
-              onClick={readEEPROM}
-              disabled={eepromLoading || !connected}
-              className="w-full bg-blue-600 hover:bg-blue-700 disabled:bg-gray-600 text-white font-semibold py-3 px-6 rounded-lg transition-colors"
-            >
-              {eepromLoading ? "Читання EEPROM..." : "🔧 EEPROM (сервісний режим)"}
-            </button>
-
-            {/* EEPROM Data */}
-            {eepromData && (
+            {/* Raw HEX Data */}
+            {showRaw && (
               <div className="bg-gray-800 rounded-lg p-4">
-                <h3 className="text-lg font-semibold mb-2 text-blue-400">Параметри EEPROM</h3>
-                <div className="space-y-2 text-sm">
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">Захист від перенапруги:</span>
-                    <span>{eepromData.overVoltage}V</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">Захист від розряду:</span>
-                    <span>{eepromData.overDischarge}V</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">Ліміт струму заряду:</span>
-                    <span>{eepromData.overCurrentCharge}A</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">Ліміт струму розряду:</span>
-                    <span>{eepromData.overCurrentDischarge}A</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">Температура (заряд):</span>
-                    <span>{eepromData.tempLimit[0]}°C</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">Температура (розряд):</span>
-                    <span>{eepromData.tempLimit[1]}°C</span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-gray-400">Ємність:</span>
-                    <span>{eepromData.capacity}Ah</span>
-                  </div>
+                <div className="flex justify-between items-center mb-2">
+                  <h3 className="font-semibold text-gray-300">📄 RAW HEX Data</h3>
+                  <button
+                    onClick={() => {
+                      navigator.clipboard.writeText(rawData);
+                    }}
+                    className="text-sm bg-gray-700 hover:bg-gray-600 px-3 py-1 rounded"
+                  >
+                    📋 Копіювати
+                  </button>
                 </div>
+                <pre className="bg-black p-3 rounded text-xs text-green-400 overflow-x-auto whitespace-pre-wrap font-mono">
+                  {rawData || "Немає даних"}
+                </pre>
               </div>
             )}
-
-            {/* Raw Data Toggle */}
-            <details className="bg-gray-800 rounded-lg p-4">
-              <summary className="cursor-pointer text-gray-400 hover:text-white">
-                📋 HEX дані
-              </summary>
-              <pre className="mt-2 text-xs font-mono overflow-x-auto max-h-40">
-                {rawData || "Немає даних"}
-              </pre>
-            </details>
           </div>
         )}
       </div>
