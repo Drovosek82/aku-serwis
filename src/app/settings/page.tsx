@@ -12,7 +12,7 @@ interface FirmwareConfig {
   serverPort: number;
   deviceName: string;
   deviceId: string;
-  bmsType: "JK" | "DALY" | "ANT" | "CUSTOM";
+  bmsType: "JK" | "DALY" | "ANT" | "JBD" | "CUSTOM";
   bleDeviceName: string;
   bleServiceUUID: string;
   bleCharUUID: string;
@@ -66,6 +66,11 @@ const BMS_PRESETS: Record<string, Partial<FirmwareConfig>> = {
     bleDeviceName: "ANT-BMS",
     bleServiceUUID: "0000ffe0-0000-1000-8000-00805f9b34fb",
     bleCharUUID: "0000ffe1-0000-1000-8000-00805f9b34fb",
+  },
+  JBD: {
+    bleDeviceName: "JBD-BMS",
+    bleServiceUUID: "0000ff00-0000-1000-8000-00805f9b34fb",
+    bleCharUUID: "0000ff01-0000-1000-8000-00805f9b34fb",
   },
   CUSTOM: {
     bleDeviceName: "",

@@ -6,6 +6,12 @@
 
 The template is a clean Next.js 16 starter with TypeScript and Tailwind CSS 4. It's ready for AI-assisted expansion to build any type of application.
 
+## Session: 2026-03-03
+
+- [x] Added JBD BMS preset to Settings firmware generator (service 0xFF00, char 0xFF01)
+- [x] Added MOSFET control buttons to BLE page (JBD only) - turn charge/discharge ON/OFF
+- [x] Fixed ESLint warnings with useCallback dependencies
+
 ## Recently Completed
 
 - [x] Base Next.js 16 setup with App Router

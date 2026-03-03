@@ -20,6 +20,8 @@ export default function BLEPage() {
   const [rawData, setRawData] = useState<string>("");
   const [showRaw, setShowRaw] = useState(false);
   const [deviceName, setDeviceName] = useState<string>("");
+  const [mosfetControlling, setMosfetControlling] = useState(false);
+  const mosfetControllingRef = useRef(false);
 
   const gattRef = useRef<BluetoothRemoteGATTServer | null>(null);
   const txCharRef = useRef<BluetoothRemoteGATTCharacteristic | null>(null);
@@ -235,6 +237,60 @@ export default function BLEPage() {
     await sendCommand(protocolRef.current.commands.readCells, 200);
   }, [connected, sendCommand]);
 
+  // JBD MOSFET Control
+  const sendMosControl = useCallback(async (charge: boolean | null, discharge: boolean | null) => {
+    if (!connected || protocolRef.current.model !== "JBD") return;
+    if (mosfetControllingRef.current) return;
+    
+    setMosfetControlling(true);
+    mosfetControllingRef.current = true;
+    try {
+      // Enter factory mode: DD A5 E1 00 5A 77
+      await sendCommand([0xDD, 0xA5, 0xE1, 0x00, 0x5A, 0x77], 300);
+      
+      // Wait for BMS to process
+      await new Promise(r => setTimeout(r, 200));
+      
+      // Build control command: DD A5 E2 04 [charge_addr] [charge_val] [discharge_addr] [discharge_val]
+      // Address 0x01 = charge MOSFET, 0x02 = discharge MOSFET
+      // Value 0x00 = OFF (disable), 0x01 = ON (enable)
+      let chargeAddr = 0x01;
+      let chargeVal = charge !== null ? (charge ? 0x01 : 0x00) : 0x01;
+      let dischargeAddr = 0x02;
+      let dischargeVal = discharge !== null ? (discharge ? 0x01 : 0x00) : 0x01;
+      
+      // For turning OFF, we need to set the disable bit
+      if (charge === false) chargeVal = 0x00;
+      if (discharge === false) dischargeVal = 0x00;
+      
+      // Build command: DD A5 E2 04 ADDR1 VAL1 ADDR2 VAL2 SUM
+      const cmd = [
+        0xDD, 0xA5, 0xE2, 0x04,
+        chargeAddr, chargeVal,
+        dischargeAddr, dischargeVal
+      ];
+      // Calculate checksum
+      const sum = cmd.slice(1).reduce((a, b) => a + b, 0) & 0xFF;
+      cmd.push(sum);
+      
+      await sendCommand(cmd, 300);
+      
+      // Exit factory mode: DD A5 E1 01 5A 77
+      await new Promise(r => setTimeout(r, 200));
+      await sendCommand([0xDD, 0xA5, 0xE1, 0x01, 0x5A, 0x77], 300);
+      
+      // Refresh data
+      await new Promise(r => setTimeout(r, 500));
+      await sendCommand(protocolRef.current.commands.readInfo, 300);
+      
+    } catch (e) {
+      console.error("MOSFET control error:", e);
+    } finally {
+      setMosfetControlling(false);
+      mosfetControllingRef.current = false;
+    }
+  }, [connected, sendCommand]);
+
   // Disconnect
   const disconnect = useCallback(() => {
     if (gattRef.current?.connected) {
@@ -410,6 +466,43 @@ export default function BLEPage() {
                       </div>
                     </div>
                   </div>
+                  
+                  {/* MOSFET Control Buttons - JBD only */}
+                  {bmsData.model === "JBD" && (
+                    <div className="mt-4 pt-4 border-t border-gray-700">
+                      <div className="text-xs text-gray-500 mb-2">Керування MOSFET (JBD):</div>
+                      <div className="flex gap-2">
+                        <button
+                          onClick={() => sendMosControl(true, null)}
+                          disabled={mosfetControlling || bmsData.mosfetStatus.charge}
+                          className="flex-1 bg-green-700 hover:bg-green-600 disabled:bg-gray-600 disabled:cursor-not-allowed text-white text-sm py-2 px-3 rounded"
+                        >
+                          🔌 Заряд ВКЛ
+                        </button>
+                        <button
+                          onClick={() => sendMosControl(false, null)}
+                          disabled={mosfetControlling || !bmsData.mosfetStatus.charge}
+                          className="flex-1 bg-red-700 hover:bg-red-600 disabled:bg-gray-600 disabled:cursor-not-allowed text-white text-sm py-2 px-3 rounded"
+                        >
+                          🔌 Заряд ВИКЛ
+                        </button>
+                        <button
+                          onClick={() => sendMosControl(null, true)}
+                          disabled={mosfetControlling || bmsData.mosfetStatus.discharge}
+                          className="flex-1 bg-green-700 hover:bg-green-600 disabled:bg-gray-600 disabled:cursor-not-allowed text-white text-sm py-2 px-3 rounded"
+                        >
+                          ⚡ Розряд ВКЛ
+                        </button>
+                        <button
+                          onClick={() => sendMosControl(null, false)}
+                          disabled={mosfetControlling || !bmsData.mosfetStatus.discharge}
+                          className="flex-1 bg-red-700 hover:bg-red-600 disabled:bg-gray-600 disabled:cursor-not-allowed text-white text-sm py-2 px-3 rounded"
+                        >
+                          ⚡ Розряд ВИКЛ
+                        </button>
+                      </div>
+                    </div>
+                  )}
                 </div>
 
                 {/* Cell Voltages */}
